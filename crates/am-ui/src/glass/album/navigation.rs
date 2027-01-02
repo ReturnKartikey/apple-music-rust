@@ -3,7 +3,14 @@
 use super::*;
 use rust_glass::widgets::press::PressEffect;
 
-fn surface(ui: &mut Ui, id: Id, page: Page, bounds: Rect, press: Option<&PressEffect>) -> Color {
+/// The material of a control over the page, and the color to draw on it.
+pub(in crate::glass) fn surface(
+    ui: &mut Ui,
+    id: Id,
+    page: Page,
+    bounds: Rect,
+    press: Option<&PressEffect>,
+) -> Color {
     if !bounds.intersects(&ui.clip) {
         return page.ink;
     }
@@ -40,7 +47,10 @@ pub(in crate::glass) fn button(
     group_ink: Option<Color>,
 ) -> Response {
     let response = ui.allocate_response(vec2(BUTTON, BUTTON), Sense::Click);
-    header_control(ui, &response, Role::Button, name);
+    // A remote has a button of its own to go back with.
+    if !(ui.ctx.remote && icon == Icon::ChevronLeft) {
+        header_control(ui, &response, Role::Button, name);
+    }
     if !response.rect.intersects(&ui.clip) {
         return response;
     }

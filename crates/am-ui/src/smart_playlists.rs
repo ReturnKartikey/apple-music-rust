@@ -449,7 +449,9 @@ pub struct Change {
 
 impl App {
     pub(crate) fn switch_smart_playlists(&mut self) {
-        self.smart = Playlists::load(&self.services, self.services.session.load().as_ref());
+        let login = self.services.session.load();
+        self.smart = Playlists::load(&self.services, login.as_ref());
+        self.saved_queues = crate::saved_queues::Shelf::new(&self.services, login.as_ref());
         self.history
             .retain(|page| !matches!(page, Screen::SmartPlaylist(_)));
         if matches!(self.screen, Screen::SmartPlaylist(_)) {

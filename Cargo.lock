@@ -94,7 +94,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -205,8 +205,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "am-airplay"
+version = "0.3.3"
+dependencies = [
+ "chacha20poly1305",
+ "hmac",
+ "mdns-sd",
+ "num-bigint",
+ "plist",
+ "rand 0.8.8",
+ "sha2",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "am-analysis"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "rustfft",
  "serde",
@@ -214,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "am-android"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-audio",
@@ -237,12 +252,13 @@ dependencies = [
 
 [[package]]
 name = "am-app"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-audio",
  "am-auth",
  "am-catalog",
+ "am-cloudsync",
  "am-config",
  "am-core",
  "am-db",
@@ -262,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "am-applemusic"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-audio",
  "am-auth",
@@ -292,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "am-audio"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-analysis",
  "am-automix",
@@ -309,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "am-auth"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "aes",
  "am-core",
@@ -335,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "am-automix"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-analysis",
  "rustfft",
@@ -344,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "am-catalog"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-cloudsync",
@@ -361,11 +377,12 @@ dependencies = [
 
 [[package]]
 name = "am-cloudsync"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-auth",
  "am-meta",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "flate2",
@@ -383,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "am-config"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-core",
  "directories",
@@ -395,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "am-connect"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-core",
  "am-platform",
@@ -421,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "am-core"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -429,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "am-db"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-core",
  "chrono",
@@ -442,8 +459,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "am-fonts"
+version = "0.3.3"
+dependencies = [
+ "lzfse_rust",
+ "miniz_oxide 0.8.9",
+ "plist",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "am-fps"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "aes",
  "num-bigint",
@@ -455,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "am-local"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-core",
  "am-db",
@@ -469,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "am-meta"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-core",
  "lofty",
@@ -479,9 +507,10 @@ dependencies = [
 
 [[package]]
 name = "am-output"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "alsa",
+ "am-airplay",
  "am-core",
  "cpal",
  "libc",
@@ -489,12 +518,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "windows 0.58.0",
- "zbus 5.19.2",
+ "windows-core 0.58.0",
+ "zbus 5.19.3",
 ]
 
 [[package]]
 name = "am-platform"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -512,8 +542,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "am-sing"
+version = "0.3.3"
+dependencies = [
+ "am-audio",
+ "rten",
+ "rten-tensor",
+ "rustfft",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "am-tests"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-audio",
@@ -535,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "am-ui"
-version = "0.2.9"
+version = "0.3.3"
 dependencies = [
  "am-applemusic",
  "am-audio",
@@ -546,10 +587,12 @@ dependencies = [
  "am-connect",
  "am-core",
  "am-db",
+ "am-fonts",
  "am-local",
  "am-meta",
  "am-output",
  "am-platform",
+ "am-sing",
  "arboard",
  "block2 0.6.2",
  "chrono",
@@ -557,7 +600,6 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "ksni",
- "lzfse_rust",
  "md5",
  "miniz_oxide 0.8.9",
  "ndk-context",
@@ -567,7 +609,6 @@ dependencies = [
  "objc2-media-player",
  "openh264",
  "parking_lot",
- "plist",
  "rand 0.8.8",
  "re_mp4",
  "reqwest",
@@ -586,7 +627,7 @@ dependencies = [
  "windows 0.62.0",
  "windows-sys 0.61.2",
  "wry",
- "zbus 5.19.2",
+ "zbus 5.19.3",
  "zeno",
  "zeroize",
 ]
@@ -899,7 +940,7 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus 5.19.2",
+ "zbus 5.19.3",
  "zbus-lockstep",
  "zbus-lockstep-macros",
  "zbus_names 4.3.5",
@@ -914,7 +955,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -1568,6 +1609,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2057,6 +2117,16 @@ name = "fixedbitset"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
+name = "flatbuffers"
+version = "24.12.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f1baf0dbf96932ec9a3038d57900329c015b0bfb7b63d904f3bc27e2b02a096"
+dependencies = [
+ "bitflags 1.3.2",
+ "rustc_version",
+]
 
 [[package]]
 name = "flate2"
@@ -3190,7 +3260,7 @@ dependencies = [
  "pastey",
  "serde",
  "task-local",
- "zbus 5.19.2",
+ "zbus 5.19.3",
 ]
 
 [[package]]
@@ -3743,6 +3813,16 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -4928,6 +5008,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "re_mp4"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5147,6 +5247,104 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rten"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43c230fa4ade87c913f61dbd911b7eb0d49460ceff3f1e4fabc837fac191137c"
+dependencies = [
+ "flatbuffers",
+ "num_cpus",
+ "rayon",
+ "rten-base",
+ "rten-gemm",
+ "rten-model-file",
+ "rten-onnx",
+ "rten-shape-inference",
+ "rten-simd",
+ "rten-tensor",
+ "rten-vecmath",
+ "rustc-hash 2.1.4",
+ "smallvec",
+ "typeid",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "rten-base"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2738cf8bb4c27f828ac788d01ccf4e367e8e773cfec6851f81851b5211de6a79"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
+name = "rten-gemm"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "330a81a0ca209fb5ce21bd17efa0bd287d5881c6cebfbff0b21c4294a1a14a9e"
+dependencies = [
+ "rayon",
+ "rten-base",
+ "rten-simd",
+ "rten-tensor",
+]
+
+[[package]]
+name = "rten-model-file"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed2f8d270f07ab1bbfff47250c6039f6caa5da59d6da7d74f66aa48559aa6fea"
+dependencies = [
+ "flatbuffers",
+ "rten-base",
+]
+
+[[package]]
+name = "rten-onnx"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23086eef75bfb55278cb0b45cf9f5a877d466d914914aafebee4ffca9b24d20c"
+
+[[package]]
+name = "rten-shape-inference"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e8a913c7ca40e2bfbb2a0cd447cce56b33ab19435f56693271a2ef37cf58984"
+dependencies = [
+ "rten-tensor",
+ "smallvec",
+]
+
+[[package]]
+name = "rten-simd"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b19a0032dfcb70dd20960c1c51a37674b237586cbc1ce586f45b46605d108e82"
+
+[[package]]
+name = "rten-tensor"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05dc744a270aa32d154f1a3df8e48740ccc1be9dfbcf23295ada66d83aa98de6"
+dependencies = [
+ "rayon",
+ "rten-base",
+ "smallvec",
+ "typeid",
+]
+
+[[package]]
+name = "rten-vecmath"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9574ddebf5671bc08ceb76e2e1638fadc57fdeff318634eab2c29e9a803cff64"
+dependencies = [
+ "rten-base",
+ "rten-simd",
 ]
 
 [[package]]
@@ -6874,6 +7072,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8463,9 +8667,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -8491,7 +8695,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros 5.19.2",
+ "zbus_macros 5.19.3",
  "zbus_names 4.3.5",
  "zvariant 5.15.2",
 ]
@@ -8535,9 +8739,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",

@@ -3,6 +3,7 @@
 //! glass bar.
 
 mod compact;
+mod reorder;
 
 use crate::lang::{fill, tr};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use am_applemusic::lyrics::{active_line, LyricLine};
 use am_config::ImmersiveConfig;
 use chrono::{Datelike, Timelike};
 use rust_glass::prelude::*;
+use rust_glass::text::TextEngine;
 use rust_glass::Tilt;
 
 use super::lyrics::INTERLUDE;
@@ -43,6 +45,10 @@ pub(super) struct Immersive {
     /// Rows scrolled past, and the song for which they were.
     queue_scroll: f32,
     queue_song: String,
+    /// Where the queue ends on its right.
+    queue_edge: f32,
+    /// The song of the queue being carried to another place.
+    pub(super) reorder: reorder::Reorder,
     /// The song on screen and when it started to be shown.
     song: String,
     since: f64,
@@ -52,6 +58,9 @@ pub(super) struct Immersive {
     beat: f32,
     /// The song whose lyrics were asked for from here.
     lyrics_requested: String,
+    /// The face of the words, and the song and line for which it was chosen.
+    face: Option<&'static str>,
+    face_for: (String, usize),
 }
 
 /// Whether the player fills the monitor: as the setting says, unless it was
@@ -180,6 +189,13 @@ fn silence(lines: &[LyricLine], position: f64) -> bool {
     to - from >= INTERLUDE - LINGER && (from..to - LEAVE).contains(&position)
 }
 
+/// Whether the covers take the middle: for a moment after the song changes,
+/// and then while nobody sings, unless a film is playing behind them. The
+/// film stays in sight through the instrumental parts.
+fn covers_due(recent: bool, film: bool, lines: &[LyricLine], position: f64) -> bool {
+    recent || (!film && silence(lines, position))
+}
+
 /// The look of a group of words.
 #[derive(Clone, Copy, PartialEq)]
 enum Dress {
@@ -285,6 +301,8 @@ impl GlassApp {
         let screen = ctx.screen;
         #[cfg(target_os = "android")]
         if ctx.input.released
+            // A song carried down the queue is not a swipe.
+            && !self.big_player.immersive.reorder.carrying()
             && ctx.input.pointer.is_some_and(|p| {
                 let delta = p - ctx.input.press_origin;
                 delta.y > 80.0 && delta.y > delta.x.abs() * 1.5
@@ -389,16 +407,30 @@ impl GlassApp {
             ui.ctx
                 .request_repaint_after(Duration::from_secs_f64(left.max(0.01)));
         }
-        let covers = parts.covers && (recent || silence(app.lyrics(), position));
+        let film = self.big_player.motion.image.is_some();
+        let covers = parts.covers && covers_due(recent, film, app.lyrics(), position);
         let covers_shown =
             ui.ctx
                 .animate_bool(Id::new("immersive-covers"), covers, Tuning::new(0.45, 1.0));
         if covers_shown > 0.01 {
-            self.cover_flow(ui, app, stage, covers_shown.min(1.0), covers);
+            // Beside the queue, never over it.
+            let edge = self.big_player.immersive.queue_edge + 24.0;
+            let from = stage.min.x + (edge - stage.min.x).max(0.0) * queue.clamp(0.0, 1.0);
+            let beside = Rect {
+                min: vec2(from, stage.min.y),
+                max: stage.max,
+            };
+            self.cover_flow(ui, app, beside, covers_shown.min(1.0), covers);
         }
         if let Some((line, group, chunk)) = words.filter(|_| parts.lyrics && covers_shown < 0.6) {
             let alpha = 1.0 - covers_shown / 0.6;
-            draw_words(ui, stage, (line, group), &chunk, position, alpha);
+            let immersive = &mut self.big_player.immersive;
+            if immersive.face_for.0 != track.id.0 || immersive.face_for.1 != line {
+                immersive.face = words_face(&mut ui.ctx.text, app.lyrics());
+                immersive.face_for = (track.id.0.clone(), line);
+            }
+            let face = immersive.face;
+            draw_words(ui, stage, (line, group), &chunk, face, position, alpha);
             if moving && playing {
                 // Every frame while a word appears, then the next word.
                 let wait = chunk
@@ -721,10 +753,16 @@ impl GlassApp {
             state.queue_scroll = 0.0;
         }
         state.queue_scroll = (state.queue_scroll - wheel / (ROW * unit)).clamp(0.0, last as f32);
+        // A carried row near an end of the list moves it by itself.
+        let held = ui.ctx.input.down || ui.ctx.input.released;
+        state.reorder.check(app, held);
+        let step = state.reorder.scroll(ui, column.bounds(list), ROW * unit);
+        state.queue_scroll = (state.queue_scroll + step).clamp(0.0, last as f32);
         let skipped = (state.queue_scroll.round() as usize).min(last);
 
         self.queue_header(ui, app, now, waiting, &place, column, unit, shown);
 
+        self.big_player.immersive.reorder.rows.clear();
         for row in 0..rows {
             let index = next + skipped + row;
             let Some(track) = app.queue.get(index) else {
@@ -735,6 +773,23 @@ impl GlassApp {
             let id = super::queue::row_id(ui, app, "queue-row", index);
             let response = ui.interact(id, column.bounds(area), Sense::Click);
             ui.ctx.access_label(response.id, &track.title);
+            // A song played on its own has no queue to change.
+            let carry = listed.then(|| reorder::QueueRow {
+                place: index - next,
+                flat: area,
+                seen: column.bounds(area),
+            });
+            let reorder = &mut self.big_player.immersive.reorder;
+            if let Some(carry) = &carry {
+                reorder.pick_up(ui, app, &response, carry);
+            }
+            let dragging = reorder.carrying();
+            let carried = reorder
+                .drag
+                .as_ref()
+                .is_some_and(|drag| listed && drag.from == index - next);
+            // The place it was taken from stays faint.
+            let shown = if carried { shown * 0.3 } else { shown };
             // The card shades the first row, and the last one fades away.
             let end = row + 1 == rows && rows > 2;
             let (title, artist, cover) = if response.hovered {
@@ -746,7 +801,8 @@ impl GlassApp {
             } else {
                 (1.0, 0.72, 1.0)
             };
-            if response.hovered {
+            let hovered = response.hovered && !dragging;
+            if hovered {
                 ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
                 tilted(ui, column).fill(
                     area,
@@ -756,7 +812,9 @@ impl GlassApp {
             }
             let art = place(rect(0.0, y, ART, ART));
             self.queue_cover(ui, column, art, 5.0 * unit, track, cover * shown);
-            let room = (WIDTH - 48.0) * unit;
+            // Short of the grip while it is there.
+            let grip = if hovered && listed { 18.0 } else { 0.0 };
+            let room = (WIDTH - 48.0 - grip) * unit;
             for (text, size, weight, alpha, baseline) in [
                 (&track.title, 12.2, Weight::Semibold, title, 13.3),
                 (&track.artist, 10.6, Weight::Medium, artist, 27.6),
@@ -766,7 +824,12 @@ impl GlassApp {
                 let color = Color::white(alpha * shown);
                 tilted_text(ui, column, text, at, room, &style, color);
             }
-            if response.clicked {
+            if hovered && listed {
+                reorder::grip(ui, column, area, unit, shown);
+            }
+            self.big_player.immersive.reorder.rows.extend(carry);
+            // A click that became a drag plays nothing.
+            if response.clicked && !dragging {
                 self.send(app.play_queue_row(index));
             }
             if response.secondary_clicked || ui.ctx.popup_open(response.id.with("ctx")) {
@@ -789,7 +852,12 @@ impl GlassApp {
             }
         }
 
+        let list = column.bounds(place(rect(-5.0, 0.0, WIDTH + 5.0, height / unit)));
+        let front_edge = front.bounds(place(card)).max.x;
+        self.big_player.immersive.queue_edge = list.max.x.max(front_edge);
+
         self.queue_card(ui, app, now, place(card), front, unit, ink, shown, turn);
+        self.drop_immersive_row(ui, app, column, unit);
     }
 
     /// Four covers, the name of the list and the repeat button.
@@ -1102,14 +1170,20 @@ impl GlassApp {
         } else {
             (single, 0)
         };
-        let compact = stage.width() < COMPACT_WIDTH;
+        let compact = ui.ctx.screen.width() < COMPACT_WIDTH;
         let (side, centre) = if compact {
             // The caption is in the transport, even when lyrics take over.
             let side = (stage.height() * 0.84).min(stage.width() * 0.68);
             (side, stage.center())
         } else {
+            // With less than the whole window, all seven stay inside.
+            let share = if stage.width() < ui.ctx.screen.width() - 1.0 {
+                0.25
+            } else {
+                0.34
+            };
             let side = (stage.height() * 0.62)
-                .min(stage.width() * 0.34)
+                .min(stage.width() * share)
                 .clamp(60.0, 420.0);
             (
                 side,
@@ -1130,6 +1204,19 @@ impl GlassApp {
             let far = |index: usize| (index as f32 - middle).abs();
             far(b).total_cmp(&far(a)).then(a.cmp(&b))
         });
+        // Beside the queue they fade out before its words.
+        let whole = ui.mask;
+        if !compact && stage.width() < ui.ctx.screen.width() - 1.0 {
+            let fade = rust_glass::paint::Feather {
+                left: side * 0.75,
+                ..rust_glass::paint::Feather::default()
+            };
+            let room = Rect {
+                min: vec2(stage.min.x, ui.ctx.screen.min.y),
+                max: ui.ctx.screen.max,
+            };
+            ui.mask = ui.painter().add_mask(room, 0.0, false, fade);
+        }
         for &index in visible.iter() {
             let track = &tracks[index];
             let offset = index as f32 - middle;
@@ -1176,6 +1263,7 @@ impl GlassApp {
                 self.send(app.play_queue_row(index));
             }
         }
+        ui.mask = whole;
         if compact {
             return;
         }
@@ -1253,6 +1341,8 @@ impl GlassApp {
             (false, true, false) | (false, false, true) => 40.0,
             (false, false, false) => 0.0,
         };
+        let airplay = super::player::AIRPLAY && wide && show.volume;
+        let right = if airplay { right + 36.0 } else { right };
         let from = transport.max.x + 10.0;
         let well = rect(
             from,
@@ -1266,6 +1356,10 @@ impl GlassApp {
             ui.row_in_rect("immersive-volume", volume, |ui| {
                 if show.volume {
                     self.volume_bar(ui, app, 80.0);
+                }
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if airplay {
+                    self.airplay_button(ui, app, "immersive");
                 }
                 if show.effects {
                     self.effects_button(ui, app, "immersive");
@@ -1424,12 +1518,25 @@ fn visual_order(chunk: &Chunk) -> Vec<unicode_bidi::Level> {
     super::lyrics::prepare_words(&parts).1
 }
 
+/// The faces for the words, the one they are designed for first.
+const FACES: [&str; 3] = ["Georgia", "Cambria", "Times New Roman"];
+
+/// The first face with every letter of the song, so that no word is drawn in two
+/// fonts: Georgia often lacks most of those of Vietnamese. Without any, the words
+/// are in the font of the interface.
+fn words_face(text: &mut TextEngine, lines: &[LyricLine]) -> Option<&'static str> {
+    FACES
+        .into_iter()
+        .find(|face| lines.iter().all(|line| text.has_latin(face, &line.text)))
+}
+
 /// Shows the words sung so far among the ones of the group.
 fn draw_words(
     ui: &mut Ui,
     stage: Rect,
     (line, group): (usize, usize),
     chunk: &Chunk,
+    face: Option<&'static str>,
     position: f64,
     alpha: f32,
 ) {
@@ -1453,7 +1560,10 @@ fn draw_words(
         }
     };
     let style = |size: f32| {
-        let style = TextStyle::new(size).weight(Weight::Bold).family("Georgia");
+        let style = TextStyle {
+            family: face,
+            ..TextStyle::new(size).weight(Weight::Bold)
+        };
         if dress == Dress::Shout {
             style
         } else {
@@ -1592,6 +1702,28 @@ mod tests {
     }
 
     #[test]
+    fn the_words_are_in_a_face_with_all_their_letters() {
+        let mut text = TextEngine::new();
+        let song = |lines: &[&str]| -> Vec<LyricLine> {
+            let line = |text: &&str| LyricLine {
+                text: (*text).into(),
+                ..LyricLine::default()
+            };
+            lines.iter().map(line).collect()
+        };
+        // One line is enough: the face stays the same for the whole song.
+        let vietnamese = ["Paper lanterns", "Mưa vẫn rơi trên những mái phố cũ"];
+        let face = words_face(&mut text, &song(&vietnamese));
+        assert!(face.is_none_or(|face| text.has_latin(face, vietnamese[1])));
+        if text.has_family("Georgia") {
+            assert_eq!(words_face(&mut text, &song(&["Déjà vu"])), Some("Georgia"));
+            // Other alphabets have fonts of their own, whatever the face.
+            let mixed = song(&["오늘 밤 tonight", "صباح الخير"]);
+            assert_eq!(words_face(&mut text, &mixed), Some("Georgia"));
+        }
+    }
+
+    #[test]
     fn syllables_of_a_word_stay_together() {
         let line = line(1.0, &[("to", false), ("night", true), ("we", true)]);
         let chunks = chunks(&line);
@@ -1648,6 +1780,12 @@ mod tests {
         assert!(!silence(&lines, 23.6));
         assert!(silence(&lines, 40.0));
         assert!(silence(&[], 1.0));
+
+        // A film keeps the middle once the covers of the new song have gone.
+        assert!(covers_due(false, false, &lines, 16.0));
+        assert!(!covers_due(false, true, &lines, 16.0));
+        assert!(!covers_due(false, true, &[], 1.0));
+        assert!(covers_due(true, true, &lines, 16.0));
     }
 
     #[test]

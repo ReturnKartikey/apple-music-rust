@@ -433,6 +433,17 @@ impl<T: 'static> EventLoop<T> {
                     {
                         input_status = InputStatus::Unhandled
                     },
+                    // The buttons of a headset or a remote: left to Android, which gives them
+                    // to the app that plays, here through its media session.
+                    Keycode::Headsethook
+                    | Keycode::MediaPlayPause
+                    | Keycode::MediaPlay
+                    | Keycode::MediaPause
+                    | Keycode::MediaStop
+                    | Keycode::MediaNext
+                    | Keycode::MediaPrevious
+                    | Keycode::MediaRewind
+                    | Keycode::MediaFastForward => input_status = InputStatus::Unhandled,
                     keycode => {
                         let state = match key.action() {
                             KeyAction::Down => event::ElementState::Pressed,

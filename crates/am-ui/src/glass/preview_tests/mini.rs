@@ -141,6 +141,236 @@ fn commands(host: &mut Headless) -> Vec<String> {
     all.iter().map(|command| format!("{command:?}")).collect()
 }
 
+/// A cover of our own: a soft picture of one colour with some shapes on it.
+fn painted(name: &str) -> (Vec<u8>, Color) {
+    let (ground, shape, light) = match name {
+        "pink" => ([240, 150, 175], [214, 30, 36], [255, 222, 228]),
+        "pale" => ([246, 241, 228], [226, 205, 170], [255, 255, 255]),
+        "dark" => ([22, 24, 32], [60, 66, 92], [120, 130, 160]),
+        _ => ([20, 60, 235], [255, 60, 190], [90, 190, 255]),
+    };
+    let mut pixels = Vec::with_capacity(512 * 512 * 4);
+    for y in 0..512 {
+        for x in 0..512 {
+            let (x, y) = (x as f32 / 512.0, y as f32 / 512.0);
+            let wave = (x * 7.0 + (y * 5.0).sin() * 1.5).sin();
+            let round = ((x - 0.62).powi(2) + (y - 0.42).powi(2)).sqrt();
+            let color = if round < 0.24 {
+                shape
+            } else if y > 0.72 + 0.04 * wave {
+                light
+            } else {
+                ground
+            };
+            let shade = 1.0 - 0.14 * y - 0.05 * wave;
+            pixels.extend(color.map(|channel: i32| (channel as f32 * shade).min(255.0) as u8));
+            pixels.push(255);
+        }
+    }
+    let image = image::RgbaImage::from_raw(512, 512, pixels.clone()).unwrap();
+    let small = image::DynamicImage::ImageRgba8(image);
+    let soft = crate::glass::lyrics::backdrop(&small);
+    (pixels, crate::song_tone::dominant(&soft))
+}
+
+#[tokio::test]
+#[ignore = "requires a GPU; writes Mini Player visual previews under target/ui-previews"]
+async fn render_mini_player_previews() {
+    use crate::glass::mini_player::Panel;
+    use am_applemusic::lyrics::LyricLine;
+    use am_config::{MiniLayout, MiniLyricsStyle, MiniPlayerConfig};
+
+    let services = services().await;
+    // Words made up for this test.
+    let words = [
+        "Paper boats along the river",
+        "Every window holds a light",
+        "I was counting all the bridges",
+        "You were counting down the night",
+        "Morning finds us on the corner",
+        "With the music still on our side",
+    ];
+    let lyrics: Vec<_> = words
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let begin = 10.0 + index as f64 * 4.0;
+            let syllable = |(place, word): (usize, &str)| am_applemusic::lyrics::Syllable {
+                begin: begin + place as f64 * 0.7,
+                end: begin + place as f64 * 0.7 + 0.6,
+                text: word.into(),
+                space_after: true,
+            };
+            LyricLine {
+                begin,
+                end: Some(begin + 4.0),
+                text: (*text).into(),
+                word_timed: true,
+                syllables: text.split(' ').enumerate().map(syllable).collect(),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let card = MiniLayout::Card;
+    let strip = MiniLayout::Strip;
+    let (lyric, queue, settings) = (Panel::Lyrics, Panel::Queue, Panel::Settings);
+    type Case = (
+        &'static str,
+        &'static str,
+        MiniLayout,
+        Option<Panel>,
+        (u32, u32),
+    );
+    let quality = |codec, kind, rate, dolby| am_core::SourceQuality {
+        dolby,
+        ..am_core::SourceQuality::new(codec, kind, rate, am_core::ChannelLayout::Stereo)
+    };
+    use am_core::{Codec, SampleKind};
+    let cases: [Case; 24] = [
+        ("card-pink", "pink", card, None, (332, 650)),
+        ("card-pale", "pale", card, None, (332, 650)),
+        ("card-dark", "dark", card, None, (332, 650)),
+        ("card-vivid", "vivid", card, None, (332, 650)),
+        ("no-lyrics", "pink", card, None, (332, 650)),
+        ("hover", "pink", card, None, (332, 650)),
+        ("menu", "pink", card, None, (332, 650)),
+        ("output", "pink", card, None, (332, 650)),
+        ("output-devices", "pink", card, None, (332, 650)),
+        ("output-airplay", "pink", card, None, (332, 650)),
+        ("lyrics", "pink", card, Some(lyric), (332, 650)),
+        ("lyrics-pale", "pale", card, Some(lyric), (332, 650)),
+        ("lyrics-single", "vivid", card, Some(lyric), (332, 650)),
+        ("lyrics-single-long", "vivid", card, Some(lyric), (332, 650)),
+        ("queue", "pink", card, Some(queue), (332, 650)),
+        ("minimum-queue", "pink", card, Some(queue), (280, 408)),
+        ("settings", "vivid", card, Some(settings), (332, 650)),
+        ("minimum", "pink", card, None, (280, 408)),
+        ("minimum-lyrics", "pink", card, Some(lyric), (280, 408)),
+        ("old-size", "pale", card, None, (360, 520)),
+        ("large", "pink", card, None, (480, 900)),
+        ("strip", "pink", strip, None, (368, 76)),
+        ("strip-hover", "pale", strip, None, (368, 76)),
+        ("opening", "pink", card, None, (332, 650)),
+    ];
+    for (name, picture, layout, panel, (w, h)) in cases {
+        let mut app = preview_app(services.clone());
+        {
+            let mut state = app.app.lock();
+            // The card is the same in the light theme.
+            state.dark = name != "card-pale";
+            state.lyrics_missing = name == "no-lyrics";
+            state.lyrics = if state.lyrics_missing {
+                Vec::new()
+            } else {
+                lyrics.clone()
+            };
+            if name.ends_with("queue") {
+                state.queue = (0..9).map(track).collect();
+            }
+            state.path.source = Some(match picture {
+                "pink" => quality(Codec::Aac, SampleKind::F32, 48_000, true),
+                "pale" => quality(Codec::Alac, SampleKind::S24, 96_000, false),
+                "dark" => quality(Codec::Aac, SampleKind::F32, 44_100, false),
+                _ => quality(Codec::Alac, SampleKind::S16, 44_100, false),
+            });
+            if name == "card-pale" {
+                let now = state.now.as_ref().map(|now| now.id.0.clone());
+                state.favourite_ids.extend(now);
+            }
+            if name == "lyrics-single-long" {
+                let mut line = lyrics[2].clone();
+                line.syllables.extend(lyrics[3].syllables.clone());
+                state.lyrics = vec![line];
+            }
+            state.devices = [
+                ("one", "Speakers", true),
+                ("two", "Headphones", false),
+                ("airplay:one", "Kitchen (AirPlay)", false),
+            ]
+            .map(|(key, name, is_default)| am_output::DeviceInfo {
+                key: key.into(),
+                name: name.into(),
+                is_default,
+                formats: Vec::new(),
+                max_channels: 2,
+                exclusive_capable: false,
+                open_modes: Vec::new(),
+            })
+            .into();
+            state.position_ms = 19_500;
+            state.duration_ms = Some(160_000);
+            state.volume = 0.19;
+            state.shuffle = true;
+            state.transport = am_audio::Transport::Playing;
+        }
+        let cfg = MiniPlayerConfig {
+            layout,
+            lyrics_style: if name.starts_with("lyrics-single") {
+                MiniLyricsStyle::Single
+            } else {
+                MiniLyricsStyle::Full
+            },
+            ..MiniPlayerConfig::default()
+        };
+        app.app.lock().services.config.lock().ui.mini_player = cfg;
+        let mut host = Headless::new(w * 2, h * 2, 2.0).expect("GPU renderer");
+        host.set_full_redraw(true);
+        host.ctx.set_accessibility(true);
+        app.setup(&mut host.ctx);
+        let (pixels, color) = painted(picture);
+        let cover = host.ctx.add_image(512, 512, pixels);
+        app.covers = Default::default();
+        let url = "preview://cover/800/800";
+        app.covers.insert(url.into(), cover, None);
+        app.covers.set_color(url, color);
+        app.mini_player.enter(&mut host.ctx, cfg, None);
+        app.mini_player.panel = panel;
+        host.settle(&mut app, 2.5);
+        match name {
+            "hover" | "strip-hover" => {
+                let at = Event::PointerMoved(vec2(40.0, 30.0));
+                host.step(&mut app, 1.0 / 60.0, &[at]);
+                host.settle(&mut app, 0.3);
+            }
+            "menu" => click(&mut host, &mut app, "More Options"),
+            "output" => click(&mut host, &mut app, "Audio Output"),
+            "output-devices" | "output-airplay" => {
+                click(&mut host, &mut app, "Audio Output");
+                host.settle(&mut app, 0.5);
+                let list = if name == "output-devices" {
+                    "Audio Devices"
+                } else {
+                    "AirPlay"
+                };
+                click(&mut host, &mut app, list);
+                host.settle(&mut app, 0.5);
+            }
+            "lyrics" | "lyrics-single" => {
+                // The words light up one after the other.
+                let before = host.pixels();
+                app.app.lock().position_ms = 20_300;
+                host.settle(&mut app, 0.3);
+                let after = host.pixels();
+                let moved = before
+                    .iter()
+                    .zip(&after)
+                    .filter(|(a, b)| a.abs_diff(**b) > 60);
+                assert!(moved.count() > 100, "{name}: no word lit up");
+            }
+            "opening" => {
+                app.mini_player.panel = Some(Panel::Queue);
+                for _ in 0..8 {
+                    host.step(&mut app, 1.0 / 60.0, &[]);
+                }
+            }
+            _ => {}
+        }
+        save_preview(&host, w * 2, h * 2, &format!("mini-{name}"));
+    }
+    services.engine.shutdown();
+}
+
 #[tokio::test]
 #[ignore = "requires a GPU"]
 async fn every_control_of_the_mini_player_answers_the_mouse() {

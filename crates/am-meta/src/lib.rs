@@ -12,7 +12,9 @@
 use std::path::Path;
 
 use am_core::{ChannelLayout, Codec, SampleKind, SourceQuality};
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::config::ParseOptions;
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use thiserror::Error;
@@ -88,7 +90,11 @@ pub fn read_tags(path: &Path) -> Result<Tags, MetaError> {
         .map_err(|_| MetaError::Format(path.display().to_string()))?;
 
     let properties = tagged.properties();
-    let codec = codec_for(path).ok_or_else(|| MetaError::Format(path.display().to_string()))?;
+    let codec = (tagged.file_type() == FileType::Mp4)
+        .then(|| mp4_codec(path))
+        .flatten()
+        .or_else(|| codec_for(path))
+        .ok_or_else(|| MetaError::Format(path.display().to_string()))?;
     let channels = properties.channels().unwrap_or(2);
     let quality = TagQuality {
         codec,
@@ -151,8 +157,22 @@ fn non_empty(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Codec from the file extension. `alac` lives inside `.m4a`, so the extension alone
-/// cannot tell it from AAC; the decoder later reports the truth.
+/// Codec declared inside an MP4 file: a `.m4a` holds either AAC or ALAC.
+fn mp4_codec(path: &Path) -> Option<Codec> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let options = ParseOptions::new().read_tags(false);
+    let mp4 = Mp4File::read_from(&mut file, options).ok()?;
+    match mp4.properties().codec() {
+        Mp4Codec::AAC => Some(Codec::Aac),
+        Mp4Codec::ALAC => Some(Codec::Alac),
+        Mp4Codec::MP3 => Some(Codec::Mp3),
+        Mp4Codec::FLAC => Some(Codec::Flac),
+        _ => None,
+    }
+}
+
+/// Codec from the file extension. It cannot tell ALAC from AAC in `.m4a`, so
+/// [`mp4_codec`] is asked first.
 fn codec_for(path: &Path) -> Option<Codec> {
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -248,6 +268,22 @@ mod tests {
         assert_eq!(quality.sample_rate, 48_000);
         assert_eq!(quality.channels, ChannelLayout::Mono);
         assert_eq!(quality.bitrate, Some(320_000));
+    }
+
+    #[test]
+    fn an_m4a_is_read_as_what_it_holds() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |file: &str| {
+            let tags = read_tags(&crates.join(file)).expect("tags");
+            tags.quality.and_then(TagQuality::to_quality)
+        };
+        let aac = read("am-meta/tests/assets/aac.m4a").expect("AAC quality");
+        assert_eq!(aac.codec, Codec::Aac);
+        assert_eq!(aac.sample_rate, 48_000);
+        assert_eq!(aac.channels, ChannelLayout::Mono);
+        let alac = read("am-audio/tests/assets/noise-24.m4a").expect("ALAC quality");
+        assert_eq!(alac.codec, Codec::Alac);
+        assert_eq!(alac.sample_kind, SampleKind::S24);
     }
 
     #[test]

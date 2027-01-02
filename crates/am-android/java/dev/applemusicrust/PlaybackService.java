@@ -69,6 +69,7 @@ public class PlaybackService extends Service {
     private static native void nativeSeekTo(long positionMs);
     private static native void nativeSetDuck(boolean ducked);
     private static native void nativeAudioRouteChanged();
+    private static native void nativePauseNow();
     private static native void nativeShutdown();
 
     private MediaSession mediaSession;
@@ -131,6 +132,8 @@ public class PlaybackService extends Service {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
                 Log.i(TAG, "ACTION_AUDIO_BECOMING_NOISY: pausing playback");
                 resumeOnFocusGain = false;
+                // No fade: it would be heard from the loudspeaker.
+                nativePauseNow();
                 nativeMediaCommand(CMD_PAUSE);
             }
         }

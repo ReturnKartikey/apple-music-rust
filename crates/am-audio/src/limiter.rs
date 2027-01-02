@@ -283,10 +283,7 @@ mod tests {
         let left = limiter.apply(&mut tail, 0, (1, RATE), 1.0, true);
         for sample in out.into_iter().chain(floats(&tail).into_iter().take(left)) {
             assert!(sample.is_finite(), "non-finite output sample: {sample}");
-            assert!(
-                sample.abs() <= CEILING + 1e-4,
-                "exceeded ceiling: {sample}"
-            );
+            assert!(sample.abs() <= CEILING + 1e-4, "exceeded ceiling: {sample}");
         }
     }
 }

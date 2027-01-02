@@ -9,8 +9,8 @@ use crate::preferences::Page;
 use crate::update::{Status, UpdateMessage};
 use am_audio::{Limitation, PathReport, Transport};
 use am_config::{
-    Backdrop, Corners, DesignStyle, GlassClarity, ImmersiveConfig, InterfaceStyle, MixLength,
-    Transition, WindowButtons,
+    Backdrop, Corners, DesignStyle, GlassClarity, GraphicsCard, ImmersiveConfig, InterfaceStyle,
+    MiniLayout, MiniLyricsStyle, MiniPlayerConfig, MixLength, Transition, WindowButtons,
 };
 use am_core::AudioFormat;
 use rust_glass::prelude::*;
@@ -124,7 +124,15 @@ pub(super) fn row<R>(
     } else {
         tall.max(CONTROL)
     } + PAD.y * 2.0;
-    browser::target(ui, title, rect(start.x, start.y, width, height));
+    let whole = rect(start.x, start.y, width, height);
+    browser::target(ui, title, whole);
+    // With a remote the row its control is in stands out as a whole.
+    let chosen = ui.ctx.focus_rect().map(|at| at.center());
+    if ui.ctx.remote && chosen.is_some_and(|at| whole.contains(at)) {
+        let wash = whole.expand2(vec2(-5.0, -3.0));
+        ui.painter()
+            .fill(wash, Corner::Radius(10.0), ink.alpha(0.10));
+    }
     let mut at = start + PAD;
     if !below {
         at.y = start.y + (height - tall) * 0.5;
@@ -404,6 +412,7 @@ impl GlassApp {
                     ) {
                         self.send(Message::ToggleResume);
                     }
+                    self.graphics_setting(ui, app);
                     self.update_setting(ui, app);
                 });
                 self.tray_settings(ui, &app.config());
@@ -482,6 +491,12 @@ impl GlassApp {
                     self.immersive_settings(ui, config.ui.immersive);
                 });
             }
+            Page::MiniPlayer => {
+                let config = app.config();
+                group(ui, "", |ui| {
+                    self.mini_player_settings(ui, config.ui.mini_player);
+                });
+            }
             Page::Library => {
                 self.local_settings(ui, app);
                 self.sync_settings(ui, app);
@@ -534,6 +549,10 @@ impl GlassApp {
                     let at = place + vec2(width - layout.size.x, (CONTROL - layout.size.y) * 0.5);
                     ui.painter().text(at, &layout, soft);
                 });
+                let text = tr("News, help and ideas, together with those who make the app.");
+                if button(ui, tr("Discord Server"), text, tr("Join")) {
+                    self.send(Message::OpenLink(super::community::SERVER.into()));
+                }
                 if button(ui, "GitHub", "cheditx/apple-music-rust", tr("Open")) {
                     self.send(Message::OpenLink(env!("CARGO_PKG_REPOSITORY").into()));
                 }
@@ -541,6 +560,38 @@ impl GlassApp {
         }
         if page.resettable() && browser::action(ui, Button::new(tr("Reset Section"))).clicked() {
             self.confirm = Some(super::Confirm::ResetSettings(page));
+        }
+    }
+
+    /// Which card draws the window, where there can be two. Macs with two are
+    /// left out: forcing the other one has crashed the system on one of them.
+    fn graphics_setting(&mut self, ui: &mut Ui, app: &App) {
+        if !cfg!(any(windows, target_os = "linux")) {
+            return;
+        }
+        let cards = [
+            GraphicsCard::Auto,
+            GraphicsCard::Integrated,
+            GraphicsCard::Dedicated,
+        ];
+        let chosen = app.config().ui.graphics;
+        let on = cards.iter().position(|card| *card == chosen);
+        let mut text = fill("In use: {0}.", &[&rust_glass::card_name()]);
+        text.push(' ');
+        text.push_str(if cfg!(windows) {
+            tr("Auto picks the integrated one, which uses less power.")
+        } else {
+            tr("Auto picks the dedicated one.")
+        });
+        let labels = [tr("Auto"), tr("Integrated"), tr("Dedicated")];
+        if let Some(index) = choice(ui, tr("Graphics Card"), &text, on.unwrap_or(0), &labels) {
+            self.send(Message::SetGraphicsCard(cards[index]));
+        }
+        if chosen != app.graphics_at_start {
+            let text = tr("The choice applies when the app starts again.");
+            if button(ui, tr("Graphics Card Changed"), text, tr("Restart Now")) {
+                self.send(Message::Restart);
+            }
         }
     }
 
@@ -709,13 +760,22 @@ impl GlassApp {
             if let Some(index) = choice(ui, tr("Window Buttons"), text, on.unwrap_or(0), &labels) {
                 self.send(Message::SetWindowButtons(styles[index]));
             }
-            // Elsewhere, and with its own frame, the system shapes the window.
-            if cfg!(windows) && chosen != WindowButtons::System {
+            // With its own frame, Windows and Linux shape the window.
+            if cfg!(any(windows, target_os = "linux")) && chosen != WindowButtons::System {
                 let all = [Corners::Round, Corners::Soft, Corners::Square];
                 let on = all.iter().position(|corners| *corners == config.ui.corners);
+                let fallback = all
+                    .iter()
+                    .position(|corners| *corners == Corners::default())
+                    .unwrap_or(0);
                 let labels = [tr("Round"), tr("Soft"), tr("Square")];
-                if let Some(index) = choice(ui, tr("Window Corners"), "", on.unwrap_or(0), &labels)
-                {
+                if let Some(index) = choice(
+                    ui,
+                    tr("Window Corners"),
+                    "",
+                    on.unwrap_or(fallback),
+                    &labels,
+                ) {
                     self.send(Message::SetCorners(all[index]));
                 }
             }
@@ -751,6 +811,80 @@ impl GlassApp {
         }
         if new != shown {
             self.send(Message::SetImmersive(new));
+        }
+    }
+
+    /// Settings for the floating Mini Player, shown in Settings and inside its quick menu.
+    pub(super) fn mini_player_settings(&mut self, ui: &mut Ui, shown: MiniPlayerConfig) {
+        const WIDTH: f32 = 300.0;
+        let mut new = shown;
+        for (name, help, on, here) in [
+            (
+                tr("Always on Top"),
+                tr("Keep the Mini Player above other windows."),
+                &mut new.always_on_top,
+                true,
+            ),
+            (
+                tr("Stay Visible on Show Desktop"),
+                tr("Prevent Show Desktop (Win+D) from hiding the Mini Player."),
+                &mut new.stay_on_desktop,
+                cfg!(windows),
+            ),
+            (
+                tr("Artwork Glow Backdrop"),
+                tr("Fill the Mini Player with the blurred album cover colors."),
+                &mut new.artwork_backdrop,
+                true,
+            ),
+            (
+                tr("Global Hotkey (Ctrl+Shift+M)"),
+                tr("Toggle Mini Player anywhere; Ctrl+Shift+L unlocks click-through."),
+                &mut new.global_hotkey,
+                cfg!(windows),
+            ),
+            (tr("Show Lyrics by Default"), "", &mut new.show_lyrics, true),
+            (tr("Show Queue by Default"), "", &mut new.show_queue, true),
+        ] {
+            if here && switch(ui, name, help, *on) {
+                *on = !*on;
+            }
+        }
+        let mut layout_idx = usize::from(shown.layout == MiniLayout::Strip);
+        let layout_labels = [tr("Card"), tr("Compact Strip")];
+        row(ui, tr("Layout|mini player"), "", WIDTH, |ui, width| {
+            ui.add(Segmented::new(&mut layout_idx, &layout_labels).width(width));
+        });
+        new.layout = [MiniLayout::Card, MiniLayout::Strip][layout_idx];
+        let mut style_idx = usize::from(shown.lyrics_style == MiniLyricsStyle::Single);
+        let style_labels = [tr("Synced Lyrics"), tr("Single-Line Lyrics")];
+        row(
+            ui,
+            tr("Lyrics Style"),
+            tr("Choose between Apple Music scrolling lyrics and a compact strip."),
+            WIDTH,
+            |ui, width| {
+                ui.add(Segmented::new(&mut style_idx, &style_labels).width(width));
+            },
+        );
+        new.lyrics_style = [MiniLyricsStyle::Full, MiniLyricsStyle::Single][style_idx];
+        let mut opacity = new.backdrop_opacity.clamp(0.25, 1.0);
+        row(ui, tr("Backdrop Strength"), "", 200.0, |ui, width| {
+            ui.add(rust_glass::widgets::slider::Slider::new(&mut opacity, 0.25..=1.0).width(width));
+        });
+        new.backdrop_opacity = (opacity * 100.0).round() / 100.0;
+        if cfg!(windows) {
+            let mut win_opacity = new.window_opacity.clamp(0.60, 1.0);
+            row(ui, tr("Window Opacity"), "", 200.0, |ui, width| {
+                ui.add(
+                    rust_glass::widgets::slider::Slider::new(&mut win_opacity, 0.60..=1.0)
+                        .width(width),
+                );
+            });
+            new.window_opacity = (win_opacity * 100.0).round() / 100.0;
+        }
+        if new != shown {
+            self.send(Message::SetMiniPlayer(new));
         }
     }
 
@@ -919,6 +1053,10 @@ impl GlassApp {
             if switch(ui, tr("Avoid Artist Repeats"), text, app.space_artists) {
                 self.send(Message::SetArtistSpacing(!app.space_artists));
             }
+            let text = tr("Songs you add play before the rest of the album or playlist.");
+            if switch(ui, tr("Play Queued Songs First"), text, app.queue_first) {
+                self.send(Message::SetQueueFirst(!app.queue_first));
+            }
             let text = tr("When the queue ends, it goes on with songs that resemble it.");
             if switch(ui, tr("Similar Songs"), text, config.audio.autoplay) {
                 self.send(Message::ToggleAutoplay);
@@ -985,7 +1123,10 @@ impl GlassApp {
             let start = ui.next_pos();
             let place = rect(start.x, start.y, width - VALUE, CONTROL);
             let moved = ui.in_rect("fade", place, |ui| {
-                let slider = Slider::new(&mut value, least..=most).width(width - VALUE);
+                // The length is in whole seconds, so a smaller press would be lost.
+                let slider = Slider::new(&mut value, least..=most)
+                    .key_step(1.0)
+                    .width(width - VALUE);
                 ui.add(slider).changed()
             });
             let value = value.round();
@@ -1032,7 +1173,16 @@ impl GlassApp {
             self.send(Message::ToggleBitPerfect);
         }
         if direct {
-            let (title, text) = verdict(app.path(), app.transport);
+            let (title, mut text) = verdict(app.path(), app.transport);
+            let mut title = title;
+            if app.path().is_bit_perfect() && !app.is_bit_perfect() {
+                title = tr("Not intact");
+                text = tr(
+                    "Sing is turning the voice down: the song keeps its sample rate and bit \
+                     depth, but its samples change.",
+                )
+                .to_string();
+            }
             row(ui, title, &text, 0.0, |_, _| ());
         }
         if !cfg!(target_os = "android") {

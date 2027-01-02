@@ -26,6 +26,7 @@ enum Direction {
 }
 
 struct Step {
+    requests: std::ops::Range<usize>,
     playing: u64,
     len: usize,
     edit: Edit,
@@ -52,6 +53,12 @@ impl History {
     pub(crate) fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+
+    pub(in crate::queue) fn forget_requests(&mut self) {
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            step.requests = 0..0;
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -145,6 +152,7 @@ impl History {
             self.clear();
             return false;
         }
+        entries.requests = step.requests;
         true
     }
 
@@ -166,6 +174,7 @@ impl History {
         if at <= current || queue.len() != entries.current.len() {
             return false;
         }
+        let requests = entries.requests.clone();
         let inverse = match action {
             Action::Insert(removed, suggested) => {
                 if at > queue.len() {
@@ -231,6 +240,7 @@ impl History {
         };
         self.revision = self.revision.wrapping_add(1);
         let step = Step {
+            requests,
             playing,
             len: queue.len(),
             edit: inverse,

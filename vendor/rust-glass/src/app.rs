@@ -174,6 +174,9 @@ pub struct Options {
     /// Title bar background for the light and the dark theme. Windows 11
     /// only; elsewhere the system draws the title bar.
     pub title_bar_colors: Option<[Color; 2]>,
+    /// Lets the desktop show through pixels the frame leaves transparent.
+    /// Needed to round a window that draws its own frame.
+    pub transparent: bool,
 }
 
 impl Default for Options {
@@ -192,6 +195,7 @@ impl Default for Options {
             icon: None,
             title_bar_follows_theme: true,
             title_bar_colors: None,
+            transparent: false,
         }
     }
 }
@@ -238,15 +242,22 @@ pub(crate) fn run_ui(
     ppp: f32,
     time: f64,
     events: &[Event],
+    square: bool,
 ) {
     ctx.begin_frame(size, ppp, time, events);
     app.update(ctx, info);
+    if square {
+        ctx.window_corner = 0.0;
+    }
     ctx.end_frame();
     let mut tries = 0;
     while ctx.wants_relayout() && tries < 3 {
         tries += 1;
         ctx.begin_frame(size, ppp, time, &[]);
         app.update(ctx, info);
+        if square {
+            ctx.window_corner = 0.0;
+        }
         ctx.end_frame();
     }
     if ctx.wants_relayout() {
@@ -264,6 +275,8 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    #[cfg(target_os = "android")]
+    ime_kind: crate::context::TypedKind,
     /// The touch that moves the pointer. Other fingers do nothing.
     finger: Option<u64>,
 }
@@ -274,6 +287,16 @@ struct Graphics {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    /// Whether the surface composites the pixels the frame leaves clear.
+    transparent: bool,
+}
+
+/// Alpha mode for a transparent window. `None` when the surface only draws
+/// opaque pixels, including when it offers `Auto` and nothing else.
+fn transparent_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> Option<wgpu::CompositeAlphaMode> {
+    [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
+        .into_iter()
+        .find(|mode| modes.contains(mode))
 }
 
 impl Graphics {
@@ -294,6 +317,18 @@ impl Graphics {
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or("the surface is not supported by the adapter")?;
         config.format = format;
+        let mut transparent = false;
+        if o.transparent {
+            if let Some(mode) = transparent_alpha_mode(&caps.alpha_modes) {
+                config.alpha_mode = mode;
+                transparent = true;
+            } else {
+                // Auto would leave the default in place, and the compositor
+                // would then ignore the alpha the corner shader writes.
+                config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+                log::warn!("this display cannot show a transparent window");
+            }
+        }
         config.present_mode = if o.vsync {
             // Wayland asks for each frame when the monitor is ready for it (see
             // `pre_present_notify`), so nothing has to wait. X11 doesn't: there the
@@ -308,11 +343,17 @@ impl Graphics {
         };
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
-        let renderer = Renderer::new(&gpu, format);
+        let premultiplied = config.alpha_mode != wgpu::CompositeAlphaMode::PostMultiplied;
+        let renderer = Renderer::new(&gpu, format, premultiplied);
         log::info!("rendering on {}", gpu.describe());
-        Ok(Self { gpu, surface, config, renderer })
+        Ok(Self { gpu, surface, config, renderer, transparent })
     }
 }
+
+/// The most lines drawn on a TV, which scales them up to its own. The GPU of most TVs is made to
+/// show films: at 1080 lines or more it can't follow a page that scrolls.
+#[cfg(target_os = "android")]
+const TV_LINES: u32 = 720;
 
 struct Host<A: App> {
     app: A,
@@ -355,6 +396,8 @@ struct Host<A: App> {
     show_deadline: Option<Instant>,
     /// The minimum size last given to the window, from the content.
     min_applied: Option<Vec2>,
+    /// Saved window geometry while in mini player mode.
+    normal_window: Option<(LogicalSize<f32>, Placed)>,
     /// The window before it was made small.
     before_mini: Option<Spot>,
     /// Where the small window was last.
@@ -392,6 +435,23 @@ static ANDROID_IME_QUEUE: std::sync::Mutex<Vec<AndroidImeInput>> = std::sync::Mu
 #[cfg(target_os = "android")]
 static ANDROID_PROXY: std::sync::Mutex<Option<EventLoopProxy<HostEvent>>> =
     std::sync::Mutex::new(None);
+
+/// How many pixels of the bottom of the window the keyboard covers.
+#[cfg(target_os = "android")]
+static ANDROID_KEYBOARD_COVER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Android showed, hid or resized its keyboard.
+#[cfg(target_os = "android")]
+pub fn android_keyboard_cover(pixels: i32) {
+    ANDROID_KEYBOARD_COVER.store(pixels.max(0), std::sync::atomic::Ordering::Relaxed);
+    if let Some(proxy) = ANDROID_PROXY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = proxy.send_event(HostEvent::Wake);
+    }
+}
 
 /// Enqueues committed soft-keyboard text from Android `InputConnection`.
 #[cfg(target_os = "android")]
@@ -446,7 +506,7 @@ pub(crate) fn android_activity() -> Option<(*mut std::ffi::c_void, *mut std::ffi
 }
 
 #[cfg(target_os = "android")]
-fn android_show_keyboard(show: bool) {
+fn android_show_keyboard(show: bool, kind: crate::context::TypedKind) {
     let Some((vm_ptr, act_ptr)) = android_activity() else {
         log::warn!("android_show_keyboard: ANDROID_APP not set");
         return;
@@ -469,8 +529,11 @@ fn android_show_keyboard(show: bool) {
     if let Err(e) = env.call_method(
         &activity,
         "showSoftKeyboard",
-        "(Z)V",
-        &[jni::objects::JValue::Bool(jni::sys::jboolean::from(show))],
+        "(ZI)V",
+        &[
+            jni::objects::JValue::Bool(jni::sys::jboolean::from(show)),
+            jni::objects::JValue::Int(kind as i32),
+        ],
     ) {
         let _ = env.exception_clear();
         log::warn!("android_show_keyboard({show}) JNI error: {e}");
@@ -525,8 +588,14 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let mut ctx = Context::new();
     #[cfg(target_os = "android")]
     {
+        if tv {
+            // Few TVs can time a frame, which `Quality::Auto` needs.
+            ctx.quality = crate::Quality::Low;
+            ctx.solid_glass = true;
+        }
         ctx.remote = tv;
         ctx.screen_keyboard = !tv;
+        ctx.system_keyboard = tv;
     }
     let mut host = Host {
         app,
@@ -559,6 +628,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         show_pending: false,
         show_deadline: None,
         min_applied: None,
+        normal_window: None,
         before_mini: None,
         mini_at: None,
     };
@@ -722,6 +792,7 @@ impl<A: App> Host<A> {
         let attrs = Window::default_attributes()
             .with_title(&o.title)
             .with_decorations(o.decorations)
+            .with_transparent(o.transparent)
             // Shown after the first frame, so there is no flash.
             // The TV's window is the whole screen: nothing to size or wait for.
             .with_visible(cfg!(target_os = "tvos"));
@@ -777,7 +848,17 @@ impl<A: App> Host<A> {
         self.show_deadline = self.show_pending.then(|| Instant::now() + Duration::from_millis(250));
         let graphics = Some(Graphics::new(&window, o)?);
         let cursor = Cursor::Default;
-        Ok(Live { window, graphics, failed: 0, cursor, access, ime: None, finger: None })
+        Ok(Live {
+            window,
+            graphics,
+            failed: 0,
+            cursor,
+            access,
+            ime: None,
+            #[cfg(target_os = "android")]
+            ime_kind: Default::default(),
+            finger: None,
+        })
     }
 
     /// Replaces a lost graphics device and everything made with it. A driver
@@ -826,6 +907,15 @@ impl<A: App> Host<A> {
         if width == 0 || height == 0 || !self.restore_graphics() {
             return;
         }
+        #[cfg(target_os = "android")]
+        let (width, height, shrink) = if self.ctx.remote && height > TV_LINES {
+            let shrink = TV_LINES as f32 / height as f32;
+            ((width as f32 * shrink).round() as u32, TV_LINES, shrink)
+        } else {
+            (width, height, 1.0)
+        };
+        #[cfg(not(target_os = "android"))]
+        let shrink = 1.0;
         let Some(live) = &mut self.live else { return };
         let Some(g) = &mut live.graphics else { return };
         if (width, height) != (g.config.width, g.config.height) {
@@ -834,9 +924,6 @@ impl<A: App> Host<A> {
             g.surface.configure(&g.gpu.device, &g.config);
         }
         let now = Instant::now();
-        self.next_frame = self.options.max_fps.map(|fps| {
-            now + Duration::from_secs_f64(1.0 / f64::from(fps.max(1)))
-        });
         let mut interval = 0.0;
         if self.was_animating {
             interval = (now - self.last).as_secs_f32() * 1000.0;
@@ -855,12 +942,22 @@ impl<A: App> Host<A> {
             self.redraw = true;
             return;
         }
-        let ppp = live.window.scale_factor() as f32 * self.ctx.zoom;
+        let ppp = live.window.scale_factor() as f32 * self.ctx.zoom * shrink;
         let size = vec2(width as f32, height as f32) / ppp;
+        #[cfg(target_os = "android")]
+        if self.ctx.system_keyboard {
+            let pixels = ANDROID_KEYBOARD_COVER.load(std::sync::atomic::Ordering::Relaxed);
+            self.ctx.set_system_cover(pixels as f32 / ppp);
+        }
         let events = std::mem::take(&mut self.events);
         let time = (now - self.start).as_secs_f64();
-        run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
-        if self.options.min_size.is_none()
+        // A surface that cannot show alpha would draw the rounded corners black.
+        let square = self.options.transparent && !g.transparent;
+        run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events, square);
+        self.next_frame =
+            frame_interval(self.options.max_fps, self.ctx.frame_cap()).map(|wait| now + wait);
+        if self.normal_window.is_none()
+            && self.options.min_size.is_none()
             && let Some(min) = self.ctx.min_window_size()
             && self.min_applied.is_none_or(|old| (old - min).length() > 0.5)
         {
@@ -881,6 +978,14 @@ impl<A: App> Host<A> {
             let (ctx, title) = (&self.ctx, &self.options.title);
             live.access.update_if_active(|| ctx.access_update(title));
         }
+        // OK on the field again, after the keyboard was closed, or another kind of field.
+        #[cfg(target_os = "android")]
+        if (self.ctx.system.ask || live.ime_kind != self.ctx.typed_kind)
+            && live.ime.is_some()
+            && self.ctx.ime_area.is_some()
+        {
+            android_show_keyboard(true, self.ctx.typed_kind);
+        }
         if live.ime != self.ctx.ime_area {
             match self.ctx.ime_area {
                 Some(r) => {
@@ -888,7 +993,7 @@ impl<A: App> Host<A> {
                         #[cfg(not(target_os = "android"))]
                         live.window.set_ime_allowed(true);
                         #[cfg(target_os = "android")]
-                        android_show_keyboard(true);
+                        android_show_keyboard(true, self.ctx.typed_kind);
                     }
                     live.window.set_ime_cursor_area(
                         LogicalPosition::new(r.min.x, r.min.y),
@@ -899,10 +1004,14 @@ impl<A: App> Host<A> {
                     #[cfg(not(target_os = "android"))]
                     live.window.set_ime_allowed(false);
                     #[cfg(target_os = "android")]
-                    android_show_keyboard(false);
+                    android_show_keyboard(false, self.ctx.typed_kind);
                 }
             }
             live.ime = self.ctx.ime_area;
+        }
+        #[cfg(target_os = "android")]
+        {
+            live.ime_kind = self.ctx.typed_kind;
         }
         let ui_done = Instant::now();
         let smooth = |old: f32, new: f32| if old == 0.0 { new } else { old * 0.9 + new * 0.1 };
@@ -988,7 +1097,7 @@ impl<A: App> Host<A> {
         }
         self.was_animating = self.ctx.wants_repaint();
         // A device that gave out during this frame is replaced on the next.
-        self.redraw |= self.was_animating || g.gpu.lost();
+        self.redraw |= self.was_animating || g.gpu.lost() || g.renderer.glass_behind();
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
         self.sync_window_theme();
@@ -1086,6 +1195,80 @@ impl<A: App> Host<A> {
                 HostCommand::Mini(size) => self.mini(size),
                 HostCommand::Hide => self.hide(),
                 HostCommand::Show => self.show(el),
+                HostCommand::AlwaysOnTop(on) => {
+                    if let Some(l) = &self.live {
+                        let level = if on {
+                            winit::window::WindowLevel::AlwaysOnTop
+                        } else {
+                            winit::window::WindowLevel::Normal
+                        };
+                        l.window.set_window_level(level);
+                    }
+                }
+                HostCommand::EnterMini { size, min } => {
+                    if let Some(l) = &self.live {
+                        if self.normal_window.is_none() {
+                            let fullscreen = l.window.fullscreen().is_some();
+                            let maximized = l.window.is_maximized();
+                            let normal = !fullscreen && !maximized;
+                            let saved_size = l
+                                .window
+                                .inner_size()
+                                .to_logical::<f32>(l.window.scale_factor());
+                            let placed = Placed {
+                                position: l.window.outer_position().ok().filter(|_| normal),
+                                maximized,
+                                fullscreen,
+                            };
+                            self.normal_window = Some((saved_size, placed));
+                            if fullscreen {
+                                l.window.set_fullscreen(None);
+                            }
+                            if maximized {
+                                l.window.set_maximized(false);
+                            }
+                        }
+                        l.window.set_min_inner_size(Some(LogicalSize::new(min.x, min.y)));
+                        let _ = l.window.request_inner_size(LogicalSize::new(size.x, size.y));
+                    }
+                    self.redraw = true;
+                }
+                HostCommand::ResizeMini { size, min } => {
+                    if let Some(l) = &self.live {
+                        l.window.set_min_inner_size(Some(LogicalSize::new(min.x, min.y)));
+                        let _ = l.window.request_inner_size(LogicalSize::new(size.x, size.y));
+                    }
+                    self.redraw = true;
+                }
+                HostCommand::ExitMini => {
+                    if let Some(l) = &self.live {
+                        // On Windows, `chrome::WindowHandle::set_mini_mode(false, ..)`
+                        // clears `WS_EX_TOPMOST` without `SWP_FRAMECHANGED`, avoiding
+                        // classic non-client chrome flashes from winit's `set_window_level`.
+                        #[cfg(not(windows))]
+                        l.window.set_window_level(winit::window::WindowLevel::Normal);
+                        let min_size = self
+                            .options
+                            .min_size
+                            .map(|(w, h)| LogicalSize::new(w, h));
+                        l.window.set_min_inner_size(min_size);
+                        self.min_applied = None;
+                        if let Some((saved_size, placed)) = self.normal_window.take() {
+                            let _ = l.window.request_inner_size(saved_size);
+                            if let Some(position) = placed.position {
+                                l.window.set_outer_position(position);
+                            }
+                            if placed.maximized {
+                                l.window.set_maximized(true);
+                            }
+                            if placed.fullscreen {
+                                let whole = winit::window::Fullscreen::Borderless(None);
+                                l.window.set_fullscreen(Some(whole));
+                            }
+                        }
+                    }
+                    self.redraw = true;
+                }
             }
         }
     }
@@ -1173,7 +1356,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     for item in q.drain(..) {
                         match item {
                             AndroidImeInput::Text(t) => self.events.push(Event::Text(t)),
-                            AndroidImeInput::Key(key) => self.events.push(Event::Key(key)),
+                            AndroidImeInput::Key(key) => {
+                                self.ctx.system.done |= self.ctx.system_keyboard && key == Key::Enter;
+                                self.events.push(Event::Key(key));
+                            }
                         }
                     }
                 }
@@ -1501,6 +1687,21 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 }
 
+/// The shortest time from one frame to the next, from the limit of the window
+/// and that of the page it shows.
+fn frame_interval(window: Option<u32>, page: Option<u32>) -> Option<Duration> {
+    let fps = window.into_iter().chain(page).min()?;
+    Some(Duration::from_secs_f64(1.0 / f64::from(fps.max(1))))
+}
+
+#[test]
+fn the_lower_frame_limit_wins() {
+    let at = |fps: u32| Some(Duration::from_secs_f64(1.0 / f64::from(fps)));
+    assert_eq!(frame_interval(None, None), None);
+    assert_eq!(frame_interval(None, Some(60)), at(60));
+    assert_eq!(frame_interval(Some(30), Some(60)), at(30));
+}
+
 /// Whether `window` belongs to Wayland, where some things can't be done.
 fn on_wayland(window: &Window) -> bool {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1627,6 +1828,18 @@ fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::web_address;
+
+    #[test]
+    fn a_surface_without_alpha_is_not_treated_as_transparent() {
+        use wgpu::CompositeAlphaMode::*;
+        assert_eq!(super::transparent_alpha_mode(&[Opaque, Auto]), None);
+        assert_eq!(super::transparent_alpha_mode(&[Auto]), None);
+        assert_eq!(super::transparent_alpha_mode(&[Opaque, PostMultiplied]), Some(PostMultiplied));
+        assert_eq!(
+            super::transparent_alpha_mode(&[PostMultiplied, PreMultiplied]),
+            Some(PreMultiplied)
+        );
+    }
 
     #[test]
     fn only_web_addresses_are_opened() {

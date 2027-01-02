@@ -515,6 +515,18 @@ pub fn endpoint_id(device: &IMMDevice) -> Result<String, OutputError> {
     Ok(text)
 }
 
+/// The id of the default endpoint, from any thread.
+pub(crate) fn default_id() -> Option<String> {
+    keep_com_running();
+    // SAFETY: COM runs for the whole program.
+    let device = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?
+    };
+    endpoint_id(&device).ok()
+}
+
 /// Human name of an endpoint, from its property store.
 fn friendly_name(device: &IMMDevice) -> Option<String> {
     let store: IPropertyStore = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;

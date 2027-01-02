@@ -6,11 +6,17 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod additions;
 pub(super) mod history;
+mod playlist;
 mod suggestions;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) use playlist::QueuedPlaylist;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Entries {
+    #[serde(default, skip_serializing_if = "std::ops::Range::is_empty")]
+    requests: std::ops::Range<usize>,
     #[serde(default)]
     current: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -22,6 +28,9 @@ pub(crate) struct Entries {
     /// Length of the uninterrupted run at the end of the visible order.
     #[serde(skip)]
     suggested_tail: usize,
+    /// The playlist the queue was started from, and which entries are its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playlist: Option<QueuedPlaylist>,
 }
 
 impl Entries {
@@ -34,9 +43,15 @@ impl Entries {
     pub(crate) fn write<S: serde::Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = output.serialize_map(None)?;
+        if !self.requests.is_empty() {
+            map.serialize_entry("requests", &self.requests)?;
+        }
         map.serialize_entry("next", &self.next)?;
         if let Some(suggested) = &self.suggested {
             map.serialize_entry("suggested", suggested)?;
+        }
+        if let Some(playlist) = &self.playlist {
+            map.serialize_entry("playlist", playlist)?;
         }
         for (name, keys) in [("current", &self.current), ("original", &self.original)] {
             let first = self.next.saturating_sub(keys.len() as u64);
@@ -51,11 +66,11 @@ impl Entries {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Saved {
-            Entries(Entries),
+            Entries(Box<Entries>),
             Unknown(serde::de::IgnoredAny),
         }
         Ok(match Saved::deserialize(input)? {
-            Saved::Entries(entries) => entries,
+            Saved::Entries(entries) => *entries,
             Saved::Unknown(_) => Self::default(),
         })
     }
@@ -67,8 +82,10 @@ impl Entries {
     }
 
     pub(super) fn replace(&mut self, count: usize) {
+        self.requests = 0..0;
         self.original.clear();
         self.forget_suggestions();
+        self.playlist = None;
         self.current = self.allocate(count).collect();
     }
 
@@ -98,12 +115,19 @@ impl Entries {
                 keys.retain(|key| next == self.next && (next - count..next).contains(key));
             }
             let mut restored = Self {
+                requests: if next == self.next {
+                    self.requests.clone()
+                } else {
+                    0..0
+                },
                 current: (next - count..next).collect(),
                 original: Vec::new(),
                 next,
                 suggested,
                 suggested_tail: 0,
+                playlist: self.playlist.clone().filter(|_| next == self.next),
             };
+            restored.validate_requests();
             restored.refresh_tail();
             return restored;
         }
@@ -117,6 +141,7 @@ impl Entries {
         expand(&mut saved.original, original.map_or(0, <[Track]>::len));
         if saved.aligned(queue, original) && saved.valid(queue, original) {
             saved.trim_suggestions();
+            saved.validate_requests();
             return saved;
         }
         // A repaired mapping cannot reuse markers belonging to the old keys.
@@ -195,8 +220,11 @@ impl Entries {
         queue.swap(first, start);
         self.current.swap(first, start);
         let mut rng = rand::thread_rng();
-        for i in (first + 2..queue.len()).rev() {
-            let j = rng.gen_range(first + 1..=i);
+        let count = self.requests_after(first + 1);
+        self.set_requests(first + 1, count);
+        let after = first + 1 + count;
+        for i in (after + 1..queue.len()).rev() {
+            let j = rng.gen_range(after..=i);
             queue.swap(i, j);
             self.current.swap(i, j);
         }
@@ -209,6 +237,7 @@ impl Entries {
     }
 
     pub(super) fn move_to(&mut self, from: usize, to: usize) {
+        self.move_request(from, Some(to));
         let key = self.current.remove(from);
         self.current.insert(to, key);
         self.refresh_tail();
@@ -236,6 +265,7 @@ impl Entries {
             self.original.remove(at);
             Some((at, original.remove(at)))
         });
+        self.move_request(index, None);
         self.current.remove(index);
         self.refresh_tail();
         removed
@@ -249,6 +279,8 @@ impl Entries {
         }
         // Removing a history prefix can only shorten the existing suffix.
         self.suggested_tail = self.suggested_tail.min(self.current.len() - count);
+        self.requests =
+            self.requests.start.saturating_sub(count)..self.requests.end.saturating_sub(count);
         let gone = self.current.drain(..count);
         if let Some(original) = original {
             let gone: HashSet<_> = gone.collect();
@@ -270,9 +302,16 @@ impl Entries {
                 suggested.as_ref().is_some_and(|keys| keys.contains(&id)),
             )
         };
+        let mut requests = self.requests.clone();
         retain(queue, &mut self.current, |i, id, song| {
-            i < first || !remove(id, song)
+            let keep = i < first || !remove(id, song);
+            if !keep && i < self.requests.end {
+                requests.start -= usize::from(i < self.requests.start);
+                requests.end -= 1;
+            }
+            keep
         });
+        self.requests = if requests.is_empty() { 0..0 } else { requests };
         if let Some(original) = original {
             let past: HashSet<_> = self.current.iter().take(first).copied().collect();
             retain(original, &mut self.original, |_, id, song| {

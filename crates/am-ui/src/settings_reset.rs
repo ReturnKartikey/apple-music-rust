@@ -36,6 +36,9 @@ impl App {
         match page {
             Page::General => {
                 let mut tasks = Vec::new();
+                if before.ui.graphics != ui.graphics {
+                    tasks.push(self.update(Message::SetGraphicsCard(ui.graphics)));
+                }
                 if before.audio.resume_last_queue != audio.resume_last_queue {
                     tasks.push(self.update(Message::ToggleResume));
                 }
@@ -52,6 +55,7 @@ impl App {
             }
             Page::Appearance => {
                 self.services.config.lock().ui.hidden_sidebar.clear();
+                self.sidebar_width = None;
                 let theme = if ui.follow_system_theme {
                     Appearance::System
                 } else if ui.dark {
@@ -80,6 +84,7 @@ impl App {
             }
             Page::Playback => {
                 self.space_artists = false;
+                self.set_queue_first(true);
                 let mut tasks = vec![
                     self.update(Message::SetSongButton(ui.song_button)),
                     self.update(Message::SetTransition(audio.transition)),
@@ -160,6 +165,7 @@ impl App {
                     buttons: ui.immersive_buttons,
                 }),
             ]),
+            Page::MiniPlayer => self.update(Message::SetMiniPlayer(ui.mini_player)),
             Page::Library => {
                 if self.history_mode == crate::HistoryMode::Detailed {
                     drop(self.update(Message::SetHistoryMode(crate::HistoryMode::Plays)));
@@ -216,6 +222,8 @@ mod tests {
         let _ = app.update(Message::SetSongButton(am_config::SongButton::Last));
         let _ = app.update(Message::SetArtistSpacing(true));
         assert!(app.space_artists);
+        let _ = app.update(Message::SetQueueFirst(false));
+        assert!(!app.queue_first);
         let _ = app.update(Message::ToggleSlowNetwork);
         let _ = app.update(Message::ToggleGapless);
         let _ = app.update(Message::SetPreloadCount(5));
@@ -233,6 +241,7 @@ mod tests {
         let _ = app.reset_settings(Page::Playback);
         assert_eq!(app.config().ui.song_button, am_config::SongButton::Play);
         assert!(!app.space_artists);
+        assert!(app.queue_first);
         assert!(!app.sleeps() && !app.services.ram_cache.enabled());
         assert!(app.config().audio.gapless && app.config().apple_music.preload_count == 2);
         assert_eq!(app.queue, queue);

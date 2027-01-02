@@ -89,15 +89,13 @@ impl App {
                 return self.added_to_apple_library(&id, result);
             }
             CollectionMessage::QueueNext(tracks) => {
-                let count = tracks.len();
-                // Each one goes right after the current song: last one first.
-                for track in tracks.into_iter().rev() {
-                    self.enqueue_first(track);
+                let count = self.enqueue_next_batch(tracks);
+                if count > 0 {
+                    self.notify(
+                        Icon::Check,
+                        fill("Next in the queue: {0}", &[&songs(count)]),
+                    );
                 }
-                self.notify(
-                    Icon::Check,
-                    fill("Next in the queue: {0}", &[&songs(count)]),
-                );
             }
             CollectionMessage::AddToLocal { playlist, tracks } => {
                 let db = self.db();
@@ -126,6 +124,7 @@ impl App {
                 );
             }
             CollectionMessage::AddToAccount { playlist, tracks } => {
+                let login = self.library_cache.login;
                 self.playlist_edit_generation += 1;
                 self.playlist_edit_pending += 1;
                 let catalog = self.services.catalog.clone_refs();
@@ -140,8 +139,10 @@ impl App {
                             })
                             .map_err(|e| e.to_string())
                     },
-                    |result| {
-                        Message::PlaylistEdit(crate::playlist_edit::PlaylistEdit::Added(result))
+                    move |result| {
+                        Message::PlaylistEdit(crate::playlist_edit::PlaylistEdit::Added(
+                            login, result,
+                        ))
                     },
                 );
             }

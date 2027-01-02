@@ -366,6 +366,12 @@ fn format_kind(f: cpal::SampleFormat) -> SampleKind {
     }
 }
 
+/// The key of the default device.
+#[cfg(target_os = "macos")]
+pub(crate) fn default_key() -> Option<String> {
+    device_key(&host().default_output_device()?).ok()
+}
+
 /// The devices with their names only, which cost nothing. What a device takes has to
 /// be asked to the device itself, and that takes up to a fifth of a second for each.
 fn named() -> Result<Vec<(cpal::Device, DeviceInfo)>, OutputError> {

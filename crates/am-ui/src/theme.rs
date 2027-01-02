@@ -110,6 +110,7 @@ thread_local! {
     static STYLE: Cell<DesignStyle> = const { Cell::new(DesignStyle::LiquidGlass) };
     /// The look of the sidebar and of the player bar.
     static INTERFACE: Cell<InterfaceStyle> = const { Cell::new(InterfaceStyle::Classic) };
+    static SIDEBAR: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// Draws every material made from now on in this style.
@@ -120,6 +121,7 @@ pub fn set_style(style: DesignStyle) {
 /// Lays out every frame made from now on in this look.
 pub fn set_interface(style: InterfaceStyle) {
     INTERFACE.set(style);
+    SIDEBAR.set(None);
 }
 
 /// Whether the sidebar and the player bar follow Music on macOS 27.
@@ -276,6 +278,10 @@ pub fn lens() -> Material {
 
 /// Width of the sidebar; its separator sits right after it.
 pub fn sidebar_width() -> f32 {
+    SIDEBAR.get().unwrap_or_else(default_sidebar_width)
+}
+
+pub(crate) fn default_sidebar_width() -> f32 {
     if golden() {
         208.0
     } else {
@@ -283,8 +289,14 @@ pub fn sidebar_width() -> f32 {
     }
 }
 
+/// Keep the sidebar, album headers, lyrics and player on one boundary for this frame.
+pub(crate) fn place_sidebar(width: f32) {
+    SIDEBAR.set(Some(width));
+}
+
 /// The width of the classic sidebar.
 pub const SIDEBAR_WIDTH: f32 = 240.0;
+pub(crate) const DESKTOP_WIDTH: f32 = 900.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Metrics {
@@ -300,11 +312,17 @@ pub struct Metrics {
     pub player_height: f32,
     pub tab_y: f32,
     pub bottom_inset: f32,
+    /// Shelves are rows that slide sideways, not pages.
+    pub strips: bool,
+    /// Where the page begins.
+    pub top: f32,
+    /// How far from the lower edge the page ends.
+    pub bottom: f32,
 }
 
 impl Metrics {
     pub fn new(width: f32, height: f32) -> Self {
-        let compact = width < 900.0;
+        let compact = width < DESKTOP_WIDTH;
         let sidebar = !compact;
         let content_x = if sidebar {
             sidebar_width() + 28.0
@@ -352,6 +370,34 @@ impl Metrics {
             player_height,
             tab_y,
             bottom_inset,
+            strips: compact,
+            top: crate::chrome::TITLE_BAR,
+            bottom: 0.0,
+        }
+    }
+
+    /// The screen of a TV: nothing above the page, the sidebar beside it and, with a song, the
+    /// bar below it.
+    pub fn tv(width: f32, height: f32, song: bool) -> Self {
+        let content_x = sidebar_width() + 24.0;
+        let content_width = (width - content_x - 24.0).max(0.0);
+        let player_height = 72.0;
+        let player_y = height - player_height - 12.0;
+        Self {
+            compact: false,
+            sidebar: true,
+            content_x,
+            content_width,
+            grid_width: content_width,
+            player_x: content_x,
+            player_y,
+            player_width: content_width,
+            player_height,
+            tab_y: 0.0,
+            bottom_inset: 24.0,
+            strips: true,
+            top: 14.0,
+            bottom: if song { height - player_y + 10.0 } else { 0.0 },
         }
     }
 
@@ -366,6 +412,10 @@ impl Metrics {
     }
 
     pub fn album_columns(self) -> usize {
+        // The covers of a TV, which is seen whole, leave room for a second row.
+        if self.strips && !self.compact {
+            return 4;
+        }
         if self.grid_width >= 1180.0 {
             5
         } else if self.grid_width >= 900.0 {

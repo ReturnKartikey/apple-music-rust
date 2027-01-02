@@ -217,6 +217,16 @@ pub extern "system" fn Java_dev_applemusicrust_PlaybackService_nativeSetDuck(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_applemusicrust_PlaybackService_nativePauseNow(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    if let Some(state) = STATE.get() {
+        state.session.pause_now();
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_applemusicrust_PlaybackService_nativeAudioRouteChanged(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
@@ -242,6 +252,15 @@ pub extern "system" fn Java_dev_applemusicrust_MainActivity_nativeImeKey(
     keycode: jint,
 ) {
     rust_glass::app::android_ime_key(keycode);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_applemusicrust_MainActivity_nativeKeyboardCover(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    pixels: jint,
+) {
+    rust_glass::app::android_keyboard_cover(pixels);
 }
 
 #[no_mangle]

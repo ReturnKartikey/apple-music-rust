@@ -158,6 +158,11 @@ async fn the_queue_here_comes_back_after_controlling_another_device() {
     assert!(a.app.queue_history.is_empty());
     a.send(Message::QueueEdit(previous));
     assert_eq!(a.ids(), b.ids());
+    // The remote window has neither the full queue nor its local owner.
+    assert!(!a.app.saved_queues_available());
+    let remote_queue = a.ids();
+    a.app.add_saved_queue(vec![track(37)]);
+    assert_eq!(a.ids(), remote_queue);
     let old_row = a.app.queue_row(1).unwrap();
     assert!(a.app.can_remove_queue_row(1));
     assert!((5_000..8_000).contains(&a.app.position_ms));

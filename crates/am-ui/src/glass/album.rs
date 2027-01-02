@@ -151,6 +151,8 @@ fn play_button(ui: &mut Ui, page: Page, shuffle: bool) -> Response {
     let name = if shuffle { tr("Shuffle") } else { tr("Play") };
     let response = ui.allocate_response(vec2(PLAY_WIDTH, BUTTON), Sense::Click);
     header_control(ui, &response, Role::Button, name);
+    // Where a remote starts on the page.
+    ui.ctx.zone_start(super::tv::PAGE, response.id);
     if response.hovered {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
@@ -779,7 +781,9 @@ impl GlassApp {
 
         let text = left + TITLES;
         let downloaded = app.is_downloaded(&track.id.0);
-        let badges = 18.0 * (track.info.explicit as u8 + downloaded as u8) as f32;
+        let favourite = app.favourite_ids.contains(&track.id.0);
+        let badges = track.info.explicit as u8 + downloaded as u8 + favourite as u8;
+        let badges = 18.0 * f32::from(badges);
         let room = (right - text).max(40.0);
         let title = widgets::fitted(&track.title, room - badges, 16.0);
         let weight = if active {
@@ -807,6 +811,12 @@ impl GlassApp {
                 Icon::Download,
                 page.soft(),
             );
+            badge += 18.0;
+        }
+        // In the ink of the page: on the color of a cover a yellow star can be lost.
+        if favourite {
+            ui.painter()
+                .icon(vec2(badge + 6.0, badge_y), 12.0, Icon::Star, page.ink);
         }
         if named && !track.artist.is_empty() {
             let artist = widgets::fitted(&track.artist, room, 13.0);

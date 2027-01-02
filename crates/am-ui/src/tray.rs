@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::lang::{self, fill, tr};
 use crate::song_sound::{Sleep, SoundMsg};
-use crate::{App, Message};
+use crate::{App, Message, Repeat};
 
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "tray/icon.rs"]
@@ -28,6 +28,10 @@ mod native {
         false
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "tray/mac_menu.rs"]
+mod mac_menu;
 
 pub(crate) use native::there;
 
@@ -47,6 +51,7 @@ pub(crate) struct Shown {
     keeps: bool,
     favourite: bool,
     shuffle: bool,
+    repeat: Repeat,
     sleep: Option<Left>,
     playing: bool,
     /// The texts change with it.
@@ -133,6 +138,7 @@ impl Shown {
                 .as_ref()
                 .is_some_and(|track| app.favourite_ids.contains(&track.id.0)),
             shuffle: app.shuffle,
+            repeat: app.repeat,
             sleep: match app.sleeps_in() {
                 Some(minutes) => Some(Left::Minutes(minutes)),
                 None => app.sleeps().then_some(Left::EndOfSong),
@@ -235,6 +241,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         keeps: false,
         favourite: false,
         shuffle: false,
+        repeat: Repeat::Off,
         sleep: None,
         playing: false,
         language: 0,
@@ -300,6 +307,8 @@ pub(crate) fn take() -> (Option<Shown>, Vec<Order>) {
 
 /// Adds, changes or removes the icon. Only from the thread of the window.
 pub(crate) fn apply(shown: Shown) {
+    #[cfg(target_os = "macos")]
+    mac_menu::apply(&shown);
     native::apply(shown);
 }
 

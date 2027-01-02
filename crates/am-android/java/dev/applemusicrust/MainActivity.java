@@ -6,7 +6,9 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,13 +17,18 @@ import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Selection;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
@@ -58,9 +65,14 @@ public class MainActivity extends NativeActivity {
     private final AtomicReference<String> pickedPath = new AtomicReference<>(null);
     private ImeView imeView;
     private volatile boolean imeWanted = false;
+    private volatile int imeKind = 0;
+    private int keyboardCover = 0;
+    /** The keyboard is open on a TV. */
+    private boolean tvKeyboard = false;
 
     private static native void nativeCommitText(String text);
     private static native void nativeImeKey(int keycode);
+    private static native void nativeKeyboardCover(int pixels);
 
     private final class ImeView extends View {
         ImeView(Context context) {
@@ -69,76 +81,173 @@ public class MainActivity extends NativeActivity {
             setFocusableInTouchMode(true);
         }
 
+        /** Back closes the keyboard of a TV here, since it does not tell when it closes. */
         @Override
-        public boolean onCheckIsTextEditor() {
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (keyCode != KeyEvent.KEYCODE_BACK || !tvKeyboard) {
+                return super.onKeyPreIme(keyCode, event);
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                showSoftKeyboard(false, imeKind);
+            }
             return true;
         }
 
         @Override
+        public boolean onCheckIsTextEditor() {
+            return imeWanted;
+        }
+
+        @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            outAttrs.inputType = inputType();
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE;
-            return new BaseInputConnection(this, false) {
-                private final Composition composition = new Composition();
+            outAttrs.initialSelStart = 0;
+            outAttrs.initialSelEnd = 0;
+            return new FieldConnection(this);
+        }
+    }
 
-                /** Puts {@code text} where the word being composed is. */
-                private void replaceComposed(CharSequence text) {
-                    String typed = composition.replace(text != null ? text.toString() : "");
-                    for (int i = 0; i < composition.erased(); i++) {
-                        nativeImeKey(KeyEvent.KEYCODE_DEL);
-                    }
-                    if (!typed.isEmpty()) {
-                        nativeCommitText(typed);
-                    }
-                }
+    /**
+     * Keeps the text typed since the keyboard came up, as a field of Android does: a phone
+     * that controls a TV reads it back and replaces parts of it. Rust gets the difference.
+     */
+    private final class FieldConnection extends BaseInputConnection {
+        /** The most backspaces sent for text typed before the keyboard came up. */
+        private static final int MOST_ERASED = 256;
 
-                @Override
-                public boolean setComposingText(CharSequence text, int newCursorPosition) {
-                    replaceComposed(text);
+        private final View view;
+        private final Composition sent = new Composition();
+        private int batches = 0;
+
+        FieldConnection(View view) {
+            super(view, true);
+            this.view = view;
+        }
+
+        private void erase(int count) {
+            for (int i = 0; i < count; i++) {
+                nativeImeKey(KeyEvent.KEYCODE_DEL);
+            }
+        }
+
+        /** Sends what changed, once the keyboard is done with a group of edits. */
+        private boolean changed() {
+            if (batches > 0) {
+                return true;
+            }
+            Editable text = getEditable();
+            String typed = sent.replace(text.toString());
+            erase(sent.erased());
+            if (!typed.isEmpty()) {
+                nativeCommitText(typed);
+            }
+            InputMethodManager imm = getSystemService(InputMethodManager.class);
+            if (imm != null) {
+                imm.updateSelection(view, Selection.getSelectionStart(text),
+                        Selection.getSelectionEnd(text), getComposingSpanStart(text),
+                        getComposingSpanEnd(text));
+            }
+            return true;
+        }
+
+        @Override
+        public boolean beginBatchEdit() {
+            batches++;
+            return true;
+        }
+
+        @Override
+        public boolean endBatchEdit() {
+            if (batches > 0) {
+                batches--;
+                changed();
+            }
+            return batches > 0;
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            super.setComposingText(text != null ? text : "", newCursorPosition);
+            return changed();
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            super.commitText(text != null ? text : "", newCursorPosition);
+            return changed();
+        }
+
+        @Override
+        public boolean setComposingRegion(int start, int end) {
+            super.setComposingRegion(start, end);
+            return changed();
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            super.setSelection(start, end);
+            return changed();
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            int here = Math.max(0, Selection.getSelectionStart(getEditable()));
+            super.deleteSurroundingText(beforeLength, afterLength);
+            changed();
+            // The field may hold text from before the keyboard came up.
+            erase(Math.min(Math.max(0, beforeLength - here), MOST_ERASED));
+            return true;
+        }
+
+        @Override
+        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            Editable text = getEditable();
+            ExtractedText all = new ExtractedText();
+            all.text = text.toString();
+            all.partialStartOffset = -1;
+            all.partialEndOffset = -1;
+            all.selectionStart = Math.max(0, Selection.getSelectionStart(text));
+            all.selectionEnd = Math.max(0, Selection.getSelectionEnd(text));
+            all.flags = ExtractedText.FLAG_SINGLE_LINE;
+            return all;
+        }
+
+        private void backspace() {
+            Editable text = getEditable();
+            int start = Math.max(0, Selection.getSelectionStart(text));
+            int end = Math.max(0, Selection.getSelectionEnd(text));
+            if (start != end) {
+                text.delete(Math.min(start, end), Math.max(start, end));
+                changed();
+            } else if (start == 0) {
+                erase(1);
+            } else {
+                text.delete(TextUtils.getOffsetBefore(text, start), start);
+                changed();
+            }
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                int code = event.getKeyCode();
+                if (code == KeyEvent.KEYCODE_DEL) {
+                    backspace();
                     return true;
                 }
-
-                @Override
-                public boolean finishComposingText() {
-                    composition.finish();
+                if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_TAB
+                        || code == KeyEvent.KEYCODE_FORWARD_DEL) {
+                    nativeImeKey(code);
                     return true;
                 }
-
-                @Override
-                public boolean commitText(CharSequence text, int newCursorPosition) {
-                    replaceComposed(text);
-                    composition.finish();
-                    return true;
+                int ch = event.getUnicodeChar();
+                if (ch > 0) {
+                    finishComposingText();
+                    return commitText(new String(Character.toChars(ch)), 1);
                 }
-
-                @Override
-                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-                    for (int i = 0; i < beforeLength; i++) {
-                        nativeImeKey(KeyEvent.KEYCODE_DEL);
-                    }
-                    return true;
-                }
-
-                @Override
-                public boolean sendKeyEvent(KeyEvent event) {
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                        int code = event.getKeyCode();
-                        if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_ENTER
-                                || code == KeyEvent.KEYCODE_TAB || code == KeyEvent.KEYCODE_FORWARD_DEL) {
-                            nativeImeKey(code);
-                            return true;
-                        }
-                        int ch = event.getUnicodeChar();
-                        if (ch > 0) {
-                            nativeCommitText(new String(Character.toChars(ch)));
-                            return true;
-                        }
-                    }
-                    return super.sendKeyEvent(event);
-                }
-            };
+            }
+            return super.sendKeyEvent(event);
         }
     }
 
@@ -151,11 +260,59 @@ public class MainActivity extends NativeActivity {
             getWindow().setAttributes(lp);
         }
         super.onCreate(savedInstanceState);
+        // A wide screen would show the keyboard at the start, before any field asks for it.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         imeView = new ImeView(this);
         addContentView(imeView, new FrameLayout.LayoutParams(1, 1));
     }
 
-    /** Called from Rust JNI to show or hide the Android soft keyboard. */
+    @Override
+    public void onGlobalLayout() {
+        super.onGlobalLayout();
+        tellKeyboardCover();
+    }
+
+    /** The kind of the field, which a phone that controls a TV shows too. */
+    private int inputType() {
+        switch (imeKind) {
+            case 1:
+                return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                        | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            case 2:
+                return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            case 3:
+                return InputType.TYPE_CLASS_NUMBER;
+            default:
+                // On a phone this keeps the keyboard from changing the words.
+                return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        | (isTelevision() ? 0 : InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        }
+    }
+
+    private boolean isTelevision() {
+        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
+        return mode == Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    /** Tells Rust how much of the bottom of the window the keyboard takes. */
+    private void tellKeyboardCover() {
+        View window = getWindow().getDecorView();
+        Rect visible = new Rect();
+        window.getWindowVisibleDisplayFrame(visible);
+        int covered = window.getHeight() - visible.bottom;
+        // Less than that is a bar of the system.
+        covered = covered > window.getHeight() / 7 ? covered : 0;
+        if (tvKeyboard) {
+            // The keyboard of a TV floats over the app and says that it covers nothing.
+            covered = Math.max(covered, window.getHeight() * 9 / 20);
+        }
+        if (covered != keyboardCover) {
+            keyboardCover = covered;
+            nativeKeyboardCover(covered);
+        }
+    }
+
     public void keepScreenAwake(boolean awake) {
         runOnUiThread(() -> {
             if (awake) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -163,8 +320,10 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    public void showSoftKeyboard(boolean show) {
+    /** Called from Rust JNI to show or hide the Android soft keyboard. */
+    public void showSoftKeyboard(boolean show, int kind) {
         imeWanted = show;
+        imeKind = kind;
         mainHandler.post(() -> {
             InputMethodManager imm = getSystemService(InputMethodManager.class);
             if (imm == null || imeView == null) {
@@ -179,9 +338,12 @@ public class MainActivity extends NativeActivity {
                 imm.restartInput(imeView);
                 boolean shown = imm.showSoftInput(imeView, 0);
                 Log.i(TAG, "showSoftKeyboard(true) -> " + shown);
+                tvKeyboard = shown && isTelevision();
             } else {
                 imm.hideSoftInputFromWindow(imeView.getWindowToken(), 0);
+                tvKeyboard = false;
             }
+            tellKeyboardCover();
         });
     }
 
@@ -189,7 +351,7 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && imeWanted) {
-            showSoftKeyboard(true);
+            showSoftKeyboard(true, imeKind);
         }
     }
 

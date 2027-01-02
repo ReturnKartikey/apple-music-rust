@@ -1065,6 +1065,7 @@ async fn artist() {
         favourite: Some(true),
         genre: Some("Electronic".into()),
         featured: Some(Featured {
+            latest: true,
             card: card(3),
             date: "2026-04-24".into(),
             tracks: Some(11),
@@ -1075,6 +1076,8 @@ async fn artist() {
             title: "Albums".into(),
             shape: CardShape::Cover,
             cards: (0..9).map(card).collect(),
+            view: "full-albums",
+            next: None,
         }],
         ..ArtistPage::default()
     };

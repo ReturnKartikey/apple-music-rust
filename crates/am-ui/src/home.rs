@@ -8,6 +8,8 @@ use am_applemusic::browse::BrowseBlock;
 use am_applemusic::home::{HomeItem, HomeSection, ItemKind, StationPage};
 use am_core::Track;
 
+use crate::queue::QueuedPlaylist;
+
 use crate::stations::{self, StationDefinition, StationOrigin};
 use crate::{App, ContinuationSource, Message, PlaylistContinuation, StationPlayback, Task};
 
@@ -56,7 +58,26 @@ impl Home {
             artwork: track.artwork.clone(),
             motion: None,
         };
-        self.played.retain(|(_, other)| !same_album(other, &item));
+        self.show_first(item);
+    }
+
+    /// The same for the playlist `track` was played from.
+    pub(crate) fn playlist_played(&mut self, playlist: &QueuedPlaylist, track: &Track) {
+        if am_catalog::is_local(&track.id.0) {
+            return;
+        }
+        self.show_first(HomeItem {
+            kind: ItemKind::Playlist,
+            id: playlist.id.clone(),
+            title: playlist.title.clone(),
+            subtitle: String::new(),
+            artwork: playlist.artwork.clone(),
+            motion: None,
+        });
+    }
+
+    fn show_first(&mut self, item: HomeItem) {
+        self.played.retain(|(_, other)| !same_card(other, &item));
         self.played.insert(0, (Instant::now(), item));
         self.show_played();
     }
@@ -68,18 +89,26 @@ impl Home {
         };
         for (_, item) in self.played.iter().rev() {
             // The card of Apple is richer: it is moved rather than replaced.
-            let known = shelf.items.iter().position(|other| same_album(other, item));
+            let known = shelf.items.iter().position(|other| same_card(other, item));
             let card = known.map_or_else(|| item.clone(), |index| shelf.items.remove(index));
             shelf.items.insert(0, card);
         }
     }
 }
 
-/// The library and the catalog give the same album two ids.
-fn same_album(a: &HomeItem, b: &HomeItem) -> bool {
-    a.kind == ItemKind::Album
-        && b.kind == ItemKind::Album
-        && (a.id == b.id || (a.title == b.title && a.subtitle == b.subtitle))
+/// The library and the catalog give the same album or playlist two ids.
+fn same_card(a: &HomeItem, b: &HomeItem) -> bool {
+    match (&a.kind, &b.kind) {
+        (ItemKind::Album, ItemKind::Album) => {
+            a.id == b.id || (a.title == b.title && a.subtitle == b.subtitle)
+        }
+        // Two playlists of the library can have the same name.
+        (ItemKind::Playlist, ItemKind::Playlist) => {
+            let saved = |item: &HomeItem| item.id.starts_with("p.");
+            a.id == b.id || (a.title == b.title && saved(a) != saved(b))
+        }
+        _ => false,
+    }
 }
 
 impl App {
@@ -1108,7 +1137,12 @@ impl App {
                         Some(_) => self.unheard(tracks),
                         None => tracks,
                     };
+                    let before = self.queue.len();
                     self.append_tracks(tracks, station.seed.is_some());
+                    if playlist_source {
+                        let added = self.queue.len() - before;
+                        self.queue_entries.playlist_goes_on(added);
+                    }
                     station.play_when_loaded = false;
                     self.station = Some(station);
                     return self.play_after_refill(generation);
@@ -1181,6 +1215,115 @@ mod tests {
             .iter()
             .map(|i| i.id.as_str())
             .collect()
+    }
+
+    /// Three songs of three albums, on the page of the playlist `id`.
+    async fn on_playlist(id: &str) -> crate::App {
+        let services = crate::glass::preview_tests::services().await;
+        let (mut app, _) = crate::App::new(services);
+        app.home.sections = recent(vec![card("1", "One")]);
+        app.screen = crate::Screen::Playlist(id.into());
+        app.detail_owner = Some(id.into());
+        app.detail_title = "Mix".into();
+        let songs = ["10", "20", "30"].map(|song_id| {
+            let mut song = song(song_id, &format!("Album {song_id}"));
+            song.album_id = Some(am_core::Id::new(format!("a{song_id}")));
+            song
+        });
+        app.detail_tracks = std::sync::Arc::new(songs.to_vec());
+        app
+    }
+
+    /// Starts the song at `index` of the queue, as its stream does.
+    fn start(app: &mut crate::App, index: usize) {
+        app.queue_index = index;
+        let song = app.queue[index].clone();
+        drop(app.record_play(&song, "song".into()));
+        app.now = Some(song);
+    }
+
+    #[tokio::test]
+    async fn the_songs_of_a_playlist_show_the_playlist_once() {
+        let mut app = on_playlist("pl.mix").await;
+        let tracks = app.detail_tracks.to_vec();
+        drop(app.dispatch(crate::Message::PlayTracks { tracks, start: 0 }));
+        for index in 0..3 {
+            start(&mut app, index);
+        }
+        assert_eq!(ids(&app.home), ["pl.mix", "1"]);
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_queued_playlist_is_kept_apart_from_what_is_added_to_it() {
+        use am_applemusic::activity::ActivityContainer::{Album, Playlist};
+        let mut app = on_playlist("p.mix").await;
+        let tracks = app.detail_tracks.to_vec();
+        drop(app.dispatch(crate::Message::PlayTracks { tracks, start: 0 }));
+        // Also while another page is open, and after a restart.
+        app.screen = crate::Screen::Album("a20".into());
+        let mut added = song("40", "Album 40");
+        added.album_id = Some(am_core::Id::new("a40"));
+        app.enqueue_first(added);
+        app.toggle_shuffle();
+        let saved = serde_json::to_string(&app.session_state()).unwrap();
+        let saved: crate::session::SessionState = serde_json::from_str(&saved).unwrap();
+        let original = app.unshuffled.as_deref();
+        app.queue_entries = saved.queue_entries.restored(&app.queue, original);
+
+        for index in 0..4 {
+            start(&mut app, index);
+            let expected = match app.queue[index].id.as_str() {
+                "40" => Album("a40".into()),
+                _ => Playlist {
+                    id: "p.mix".into(),
+                    global: None,
+                },
+            };
+            assert_eq!(app.activity_container, Some(expected));
+        }
+
+        // The next page of it belongs to it too.
+        app.append_tracks(vec![song("50", "Album 50")], false);
+        assert!(app.queue_entries.playlist_at(4).is_none());
+        app.queue_entries.playlist_goes_on(1);
+        assert!(app.queue_entries.playlist_at(4).is_some());
+        // Songs of another list, played while its page is open, do not.
+        app.screen = crate::Screen::Playlist("p.mix".into());
+        let tracks = vec![song("50", "Album 50")];
+        drop(app.dispatch(crate::Message::PlayTracks { tracks, start: 0 }));
+        assert!(app.queue_entries.playlist_at(0).is_none());
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_playlist_of_this_computer_counts_only_if_apple_has_it() {
+        let mut app = on_playlist("db:7").await;
+        for (apple_id, shown) in [(None, "a10"), (Some("p.mix"), "p.mix")] {
+            app.local_playlists = vec![am_db::Playlist {
+                id: 7,
+                name: "Mix".into(),
+                description: None,
+                apple_id: apple_id.map(str::to_owned),
+                items: Vec::new(),
+            }];
+            let tracks = app.detail_tracks.to_vec();
+            drop(app.dispatch(crate::Message::PlayTracks { tracks, start: 0 }));
+            start(&mut app, 0);
+            assert_eq!(ids(&app.home)[0], shown);
+        }
+        app.services.engine.shutdown();
+    }
+
+    #[test]
+    fn a_saved_playlist_is_the_same_as_its_public_one() {
+        let list = |id: &str| HomeItem {
+            kind: ItemKind::Playlist,
+            ..card(id, "Mix")
+        };
+        assert!(same_card(&list("p.1"), &list("pl.1")));
+        assert!(!same_card(&list("p.1"), &list("p.2")));
+        assert!(!same_card(&list("p.1"), &card("p.1", "Mix")));
     }
 
     #[test]

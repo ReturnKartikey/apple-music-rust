@@ -151,10 +151,12 @@ impl App {
                     current.preamp = audio.preamp;
                     current.preamp_fit = audio.preamp_fit;
                     current.even_volume = audio.even_volume;
+                    current.mono_audio = audio.mono_audio;
                     current.genre_equalizer = audio.genre_equalizer;
                     // SoundMsg::Effect would edit the current song's override.
                     current.effect = audio.effect;
                 }
+                self.sound.presets = Default::default();
                 self.follow_effect();
                 self.update_sound(SoundMsg::Points(audio.equalizer_points))
             }
@@ -193,6 +195,7 @@ mod tests {
     use crate::song_sound::Sleep;
     use am_config::{AudioConfig, DesignStyle, MixLength, OutputMode, Transition};
     use am_core::effect::{Effect, SavedEffect};
+    use am_core::equalizer::{SavedBands, SavedFilters};
 
     fn song(id: &str) -> am_core::Track {
         serde_json::from_value(serde_json::json!({
@@ -276,13 +279,26 @@ mod tests {
             name: "Night".into(),
             effect: own,
         };
+        let bands = SavedBands {
+            name: "Car".into(),
+            preamp: -2.0,
+            gains: [1.0; 10],
+        };
+        let filters = SavedFilters {
+            name: "Studio".into(),
+            preamp: -4.0,
+            points: vec![Default::default()],
+        };
         {
             let audio = &mut app.services.config.lock().audio;
             audio.effect = Effect::new(1.2, 0.2);
             audio.effects.push(saved.clone());
+            audio.band_presets.push(bands.clone());
+            audio.filter_presets.push(filters.clone());
             audio.preamp = -3.0;
             audio.preamp_fit = true;
             audio.even_volume = true;
+            audio.mono_audio = true;
             audio.volume = 0.4;
         }
         let _ = app.reset_settings(Page::Effects);
@@ -291,6 +307,8 @@ mod tests {
             AudioConfig {
                 volume: 0.4,
                 effects: vec![saved],
+                band_presets: vec![bands],
+                filter_presets: vec![filters],
                 ..AudioConfig::default()
             }
         );
